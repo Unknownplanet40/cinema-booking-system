@@ -57,12 +57,15 @@ type MovieRow = {
 
 type ShowtimeRow = {
   id: number;
+  movieId: number;
+  hallId: number;
   movieTitle: string;
   cinemaName: string;
   hallName: string;
   hallScreenType: string;
   startsAt: string;
   basePriceCents: number;
+  vipPriceCents: number;
   bookedSeats: number;
   totalSeats: number;
   status: string;
@@ -189,6 +192,7 @@ function AdminPortalContent() {
   const [runBasePhp, setRunBasePhp] = useState("420");
   const [runVipPhp, setRunVipPhp] = useState("560");
   const [runMarkNowShowing, setRunMarkNowShowing] = useState(true);
+  const [runReplaceExisting, setRunReplaceExisting] = useState(true);
   const [runSaving, setRunSaving] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -457,12 +461,29 @@ function AdminPortalContent() {
   function openScheduleRunForMovie(movie: MovieRow) {
     setRunMovie(movie);
     setRunError(null);
-    setRunHallIds(halls[0] ? [halls[0].id] : []);
-    setRunStartDate(todayIso());
-    setRunEndDate(addDaysIso(3));
-    setRunTimes(["13:00", "16:00", "19:00"]);
-    setRunBasePhp("420");
-    setRunVipPhp("560");
+    const existing = showtimes.filter(
+      (s) => s.movieId === movie.id && s.status === "scheduled"
+    );
+    if (existing.length > 0) {
+      const existingHallIds = Array.from(new Set(existing.map((s) => s.hallId)));
+      const dates = existing.map((s) => s.startsAt.slice(0, 10)).sort();
+      const times = Array.from(new Set(existing.map((s) => s.startsAt.slice(11, 16)))).sort();
+      setRunHallIds(existingHallIds);
+      setRunStartDate(dates[0] ?? todayIso());
+      setRunEndDate(dates[dates.length - 1] ?? addDaysIso(3));
+      setRunTimes(times.length > 0 ? times : ["13:00", "16:00", "19:00"]);
+      setRunBasePhp(String(Math.round(existing[0].basePriceCents / 100)));
+      setRunVipPhp(String(Math.round(existing[0].vipPriceCents / 100)));
+      setRunReplaceExisting(true);
+    } else {
+      setRunHallIds(halls[0] ? [halls[0].id] : []);
+      setRunStartDate(todayIso());
+      setRunEndDate(addDaysIso(3));
+      setRunTimes(["13:00", "16:00", "19:00"]);
+      setRunBasePhp("420");
+      setRunVipPhp("560");
+      setRunReplaceExisting(false);
+    }
     setRunMarkNowShowing(true);
     setRunOpen(true);
   }
@@ -484,6 +505,7 @@ function AdminPortalContent() {
           times: runTimes,
           basePriceCents: Math.round(Number(runBasePhp) * 100),
           vipPriceCents: Math.round(Number(runVipPhp) * 100),
+          replaceExisting: runReplaceExisting,
         }),
       });
       const bJson = await bRes.json();
@@ -499,11 +521,12 @@ function AdminPortalContent() {
         });
       }
       setRunOpen(false);
-      setBanner(
-        `Scheduled ${bJson.createdCount} showtime(s) for "${runMovie.title}"${
-          bJson.skippedCount > 0 ? ` (${bJson.skippedCount} overlapping skipped)` : ""
-        }.`
-      );
+      const parts = [
+        `${bJson.createdCount ?? 0} created`,
+        bJson.updatedCount > 0 ? `${bJson.updatedCount} price-updated` : "",
+        bJson.skippedCount > 0 ? `${bJson.skippedCount} overlapping skipped` : "",
+      ].filter(Boolean);
+      setBanner(`Saved schedule for "${runMovie.title}": ${parts.join(", ")}.`);
       await loadAll();
     } finally {
       setRunSaving(false);
@@ -1487,6 +1510,15 @@ function AdminPortalContent() {
               />
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              checked={runReplaceExisting}
+              onChange={(e) => setRunReplaceExisting(e.target.checked)}
+            />
+            Replace existing unbooked showtimes for this movie
+          </label>
 
           <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
             <input

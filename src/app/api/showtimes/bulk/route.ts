@@ -1,8 +1,8 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, notInArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ensureDbReady } from "@/db";
-import { halls, movies, showtimes } from "@/db/schema";
+import { bookingSeats, halls, movies, showtimes } from "@/db/schema";
 import { getRequestRole, hasPermission } from "@/lib/roles";
 
 const bulkShowtimeSchema = z.object({
@@ -13,6 +13,7 @@ const bulkShowtimeSchema = z.object({
   times: z.array(z.string().regex(/^\d{2}:\d{2}$/, "Time must be HH:MM")).min(1, "Select at least one time"),
   basePriceCents: z.coerce.number().int().min(1000).max(500000),
   vipPriceCents: z.coerce.number().int().min(1000).max(500000),
+  replaceExisting: z.boolean().default(false),
 });
 
 function expandDateRange(startDate: string, endDate: string): string[] {
@@ -76,8 +77,32 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No valid halls selected." }, { status: 400 });
     }
 
+    let deletedCount = 0;
+    if (parsed.data.replaceExisting) {
+      const bookedShowtimeRows = await db
+        .selectDistinct({ showtimeId: bookingSeats.showtimeId })
+        .from(bookingSeats);
+      const protectedIds = bookedShowtimeRows.map((b) => b.showtimeId);
+
+      const deleted = await db
+        .delete(showtimes)
+        .where(
+          protectedIds.length > 0
+            ? and(
+                eq(showtimes.movieId, movie.id),
+                eq(showtimes.status, "scheduled"),
+                notInArray(showtimes.id, protectedIds)
+              )
+            : and(eq(showtimes.movieId, movie.id), eq(showtimes.status, "scheduled"))
+        )
+        .returning({ id: showtimes.id });
+      deletedCount = deleted.length;
+    }
+
     const existingRows = await db
       .select({
+        id: showtimes.id,
+        movieId: showtimes.movieId,
         hallId: showtimes.hallId,
         startsAt: showtimes.startsAt,
         status: showtimes.status,
@@ -88,14 +113,23 @@ export async function POST(request: Request) {
       .where(inArray(showtimes.hallId, Array.from(validHallSet)));
 
     const bufferMs = 15 * 60 * 1000;
-    const intervalsByHall = new Map<number, { start: number; end: number }[]>();
+    const intervalsByHall = new Map<
+      number,
+      { id: number; movieId: number; startsAt: string; start: number; end: number }[]
+    >();
     for (const row of existingRows) {
       if (row.status !== "scheduled") continue;
       const start = new Date(row.startsAt).getTime();
       if (Number.isNaN(start)) continue;
       const end = start + row.durationMin * 60 * 1000 + bufferMs;
       const list = intervalsByHall.get(row.hallId) ?? [];
-      list.push({ start, end });
+      list.push({
+        id: row.id,
+        movieId: row.movieId,
+        startsAt: row.startsAt,
+        start,
+        end,
+      });
       intervalsByHall.set(row.hallId, list);
     }
 
@@ -107,6 +141,7 @@ export async function POST(request: Request) {
       vipPriceCents: number;
       status: "scheduled";
     }[] = [];
+    const toUpdateIds: number[] = [];
     let skippedCount = 0;
 
     const uniqueTimes = Array.from(new Set(parsed.data.times)).sort();
@@ -119,6 +154,13 @@ export async function POST(request: Request) {
 
         for (const hallId of validHallSet) {
           const hallIntervals = intervalsByHall.get(hallId) ?? [];
+          const exactSameMovie = hallIntervals.find(
+            (iv) => iv.movieId === movie.id && iv.startsAt === startsAt
+          );
+          if (exactSameMovie) {
+            toUpdateIds.push(exactSameMovie.id);
+            continue;
+          }
           const overlaps = hallIntervals.some(
             (iv) => slotStart < iv.end && slotEnd > iv.start
           );
@@ -126,7 +168,13 @@ export async function POST(request: Request) {
             skippedCount++;
             continue;
           }
-          hallIntervals.push({ start: slotStart, end: slotEnd });
+          hallIntervals.push({
+            id: -1,
+            movieId: movie.id,
+            startsAt,
+            start: slotStart,
+            end: slotEnd,
+          });
           intervalsByHall.set(hallId, hallIntervals);
           toInsert.push({
             movieId: movie.id,
@@ -140,12 +188,27 @@ export async function POST(request: Request) {
       }
     }
 
+    if (toUpdateIds.length > 0) {
+      await db
+        .update(showtimes)
+        .set({
+          basePriceCents: parsed.data.basePriceCents,
+          vipPriceCents: parsed.data.vipPriceCents,
+        })
+        .where(inArray(showtimes.id, toUpdateIds));
+    }
+
     if (toInsert.length > 0) {
       await db.insert(showtimes).values(toInsert);
     }
 
     return NextResponse.json(
-      { createdCount: toInsert.length, skippedCount },
+      {
+        createdCount: toInsert.length,
+        updatedCount: toUpdateIds.length,
+        deletedCount,
+        skippedCount,
+      },
       { status: 201 }
     );
   } catch (err) {
