@@ -76,3 +76,84 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Failed to create location." }, { status: 500 });
   }
 }
+
+const updateCinemaSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  cityId: z.coerce.number().int().positive().optional(),
+  name: z.string().trim().min(2).max(100).optional(),
+  address: z.string().trim().min(2).max(180).optional(),
+});
+
+export async function PATCH(request: Request) {
+  try {
+    const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+    if (!hasPermission(role, "halls:write")) {
+      return NextResponse.json({ error: "Manager or Admin required." }, { status: 403 });
+    }
+
+    const body = await request.json();
+    const parsed = updateCinemaSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid cinema update." },
+        { status: 400 }
+      );
+    }
+
+    const db = await ensureDbReady();
+    const [updated] = await db
+      .update(cinemas)
+      .set({
+        ...(parsed.data.cityId !== undefined ? { cityId: parsed.data.cityId } : {}),
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.address !== undefined ? { address: parsed.data.address } : {}),
+      })
+      .where(eq(cinemas.id, parsed.data.id))
+      .returning();
+
+    if (!updated) return NextResponse.json({ error: "Cinema not found." }, { status: 404 });
+    return NextResponse.json({ cinema: updated });
+  } catch (err) {
+    console.error("PATCH /api/locations failed:", err);
+    return NextResponse.json({ error: "Failed to update cinema." }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+    if (!hasPermission(role, "halls:write")) {
+      return NextResponse.json({ error: "Manager or Admin required." }, { status: 403 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const cinemaId = Number(searchParams.get("cinemaId"));
+    if (!Number.isInteger(cinemaId) || cinemaId <= 0) {
+      return NextResponse.json({ error: "Valid cinemaId is required." }, { status: 400 });
+    }
+
+    const db = await ensureDbReady();
+    const existingHalls = await db
+      .select({ id: halls.id })
+      .from(halls)
+      .where(eq(halls.cinemaId, cinemaId));
+    if (existingHalls.length > 0) {
+      return NextResponse.json(
+        { error: "Delete all halls in this cinema first." },
+        { status: 409 }
+      );
+    }
+
+    const [deleted] = await db
+      .delete(cinemas)
+      .where(eq(cinemas.id, cinemaId))
+      .returning();
+    if (!deleted) return NextResponse.json({ error: "Cinema not found." }, { status: 404 });
+    return NextResponse.json({ deletedId: deleted.id });
+  } catch (err) {
+    console.error("DELETE /api/locations failed:", err);
+    return NextResponse.json({ error: "Failed to delete cinema." }, { status: 500 });
+  }
+}

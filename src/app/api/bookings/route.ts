@@ -179,19 +179,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const todayIso = new Date().toISOString().slice(0, 10);
-    if (showtimeRow.movieStatus !== "now_showing") {
+    if (showtimeRow.movieStatus === "archived") {
       return NextResponse.json(
-        { error: "Bookings are not open until this movie is marked Now Showing." },
-        { status: 400 }
-      );
-    }
-    if (
-      /^\d{4}-\d{2}-\d{2}$/.test(showtimeRow.movieReleaseDate) &&
-      showtimeRow.movieReleaseDate > todayIso
-    ) {
-      return NextResponse.json(
-        { error: `Booking opens on release date (${showtimeRow.movieReleaseDate}).` },
+        { error: "Bookings are closed for archived films." },
         { status: 400 }
       );
     }

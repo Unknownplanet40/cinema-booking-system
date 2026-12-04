@@ -178,6 +178,35 @@ export default function MovieDetailBookingPage() {
     [formatShowtimes]
   );
 
+  const availableDaySet = useMemo(() => new Set(availableDays), [availableDays]);
+
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+
+  const calendarCells = useMemo(() => {
+    const { year, month } = calendarMonth;
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: ({ day: number; iso: string } | null)[] = [];
+    for (let i = 0; i < firstWeekday; i++) cells.push(null);
+    for (let day = 1; day <= daysInMonth; day++) {
+      const mm = String(month + 1).padStart(2, "0");
+      const dd = String(day).padStart(2, "0");
+      cells.push({ day, iso: `${year}-${mm}-${dd}` });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const calendarMonthLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" }).format(
+        new Date(calendarMonth.year, calendarMonth.month, 1)
+      ),
+    [calendarMonth]
+  );
+
   const dayShowtimes = useMemo(() => {
     if (!selectedDay) return formatShowtimes;
     return formatShowtimes.filter((s) => s.startsAt.slice(0, 10) === selectedDay);
@@ -224,11 +253,27 @@ export default function MovieDetailBookingPage() {
 
   function handleSelectFormat(fmt: string) {
     setSelectedFormat(fmt);
-    const firstDay =
-      cinemaShowtimes.find((s) => s.hallScreenType === fmt)?.startsAt.slice(0, 10) ?? null;
+    const matchingDays = cinemaShowtimes
+      .filter((s) => s.hallScreenType === fmt)
+      .map((s) => s.startsAt.slice(0, 10))
+      .sort();
+    const firstDay = matchingDays[0] ?? null;
     setSelectedDay(firstDay);
+    if (firstDay) {
+      const [y, m] = firstDay.split("-").map(Number);
+      if (Number.isFinite(y) && Number.isFinite(m)) {
+        setCalendarMonth({ year: y, month: m - 1 });
+      }
+    }
     setSelectedShowtimeId(null);
     setSelectedSeats([]);
+  }
+
+  function shiftCalendarMonth(delta: number) {
+    setCalendarMonth((prev) => {
+      const d = new Date(prev.year, prev.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
   }
 
   function handleSelectShowtime(st: MovieShowtime) {
@@ -383,8 +428,8 @@ export default function MovieDetailBookingPage() {
   const todayIso = new Date().toISOString().slice(0, 10);
   const isFutureRelease =
     /^\d{4}-\d{2}-\d{2}$/.test(movie.releaseDate) && movie.releaseDate > todayIso;
-  const isBookable =
-    movie.status === "now_showing" && !isFutureRelease && showtimes.length > 0;
+  const isAdvanceNotice = isFutureRelease || movie.status === "coming_soon";
+  const isBookable = movie.status !== "archived" && showtimes.length > 0;
 
   return (
     <div className="view-enter pb-16">
@@ -461,14 +506,12 @@ export default function MovieDetailBookingPage() {
                     onClick={startBooking}
                     className="inline-flex min-h-[44px] items-center rounded-md bg-[var(--primary)] px-6 text-sm font-semibold text-white hover:bg-[var(--primary-hover)]"
                   >
-                    Book Tickets
+                    {isAdvanceNotice ? "Book Advance Tickets" : "Book Tickets"}
                   </button>
                 ) : (
                   <span className="inline-flex min-h-[44px] items-center rounded-md border border-[#f59e0b] bg-[#f59e0b]/15 px-4 text-sm font-semibold text-[#f59e0b]">
-                    {isFutureRelease
-                      ? `Releases ${movie.releaseDate} (Booking opens on release)`
-                      : movie.status !== "now_showing"
-                      ? "Coming Soon / TBA"
+                    {movie.status === "archived"
+                      ? "Archived"
                       : "Showtimes To Be Announced (TBA)"}
                   </span>
                 )}
@@ -564,25 +607,67 @@ export default function MovieDetailBookingPage() {
                 Step 3: Choose Day &amp; Showtime ({selectedFormat})
               </p>
 
-              <div className="mt-3 flex flex-wrap gap-2">
-                {availableDays.map((day) => {
-                  const active = selectedDay === day;
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setSelectedDay(day)}
-                      className={`min-h-[44px] rounded-md border px-3.5 text-xs font-semibold ${
-                        active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-text)]"
-                          : "border-[var(--border)] bg-[var(--surface-elevated)]"
-                      }`}
-                    >
-                      {formatShowtimeDate(`${day}T12:00:00`)}
-                    </button>
-                  );
-                })}
+              {/* Monthly Calendar Date Picker (only scheduled dates selectable) */}
+              <div className="mt-4 max-w-md rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3.5">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => shiftCalendarMonth(-1)}
+                    aria-label="Previous month"
+                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:border-[var(--primary)]"
+                  >
+                    &larr;
+                  </button>
+                  <span className="font-display text-sm font-bold">
+                    {calendarMonthLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => shiftCalendarMonth(1)}
+                    aria-label="Next month"
+                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded border border-[var(--border)] bg-[var(--surface)] text-xs font-semibold hover:border-[var(--primary)]"
+                  >
+                    &rarr;
+                  </button>
+                </div>
+
+                <div className="mb-1.5 grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[var(--text-muted)]">
+                  {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                    <span key={d}>{d}</span>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-7 gap-1">
+                  {calendarCells.map((cell, idx) => {
+                    if (!cell) {
+                      return <span key={`empty-${idx}`} aria-hidden="true" />;
+                    }
+                    const isAvailable = availableDaySet.has(cell.iso);
+                    const isActive = selectedDay === cell.iso;
+                    return (
+                      <button
+                        key={cell.iso}
+                        type="button"
+                        disabled={!isAvailable}
+                        aria-label={`${cell.iso}${isAvailable ? " available" : " unavailable"}`}
+                        aria-pressed={isActive}
+                        onClick={() => setSelectedDay(cell.iso)}
+                        className={`font-mono-code flex min-h-[38px] items-center justify-center rounded-md border text-xs font-semibold transition-colors ${
+                          isActive
+                            ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-text)]"
+                            : isAvailable
+                            ? "border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--primary)]"
+                            : "cursor-not-allowed border-transparent bg-transparent text-[var(--text-muted)] opacity-25"
+                        }`}
+                      >
+                        {cell.day}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+                  Highlighted dates have scheduled showtimes. Grayed-out dates have no screenings.
+                </p>
               </div>
 
               <div className="mt-4 flex flex-wrap gap-3">

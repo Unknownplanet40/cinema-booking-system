@@ -498,7 +498,11 @@ export default function StorefrontHomePage() {
                           : `Opens ${formatShowtimeDate(`${movie.releaseDate}T12:00:00`)}`}
                       </span>
                       <span className="shrink-0 font-semibold text-[var(--primary)]">
-                        {isTba || movieShows.length === 0 ? "Details" : "Book Ticket"}
+                        {movieShows.length === 0 || movie.status === "archived"
+                          ? "Details"
+                          : isTba
+                          ? "Book Advance"
+                          : "Book Ticket"}
                       </span>
                     </div>
                   </div>

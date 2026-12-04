@@ -38,7 +38,7 @@ export function Navbar() {
     ...(user && (user.role === "manager" || user.role === "admin")
       ? [{ href: "/admin", label: "Admin" }]
       : []),
-    { href: "/demo", label: "Demo" },
+    ...(user?.role === "admin" ? [{ href: "/demo", label: "Demo" }] : []),
   ];
 
   function isActive(href: string) {

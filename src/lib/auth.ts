@@ -81,7 +81,7 @@ export async function createUserSession(user: AuthUser): Promise<{
   expiresAtDate: Date;
 }> {
   const db = await ensureDbReady();
-  const sessionId = crypto.randomBytes(24).toString("hex");
+  const sessionId = `u${user.id}_${crypto.randomBytes(20).toString("hex")}`;
   const expiresAtMs = Date.now() + SESSION_TTL_MS;
   const expiresAtDate = new Date(expiresAtMs);
 
@@ -115,7 +115,30 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       .innerJoin(users, eq(sessions.userId, users.id))
       .where(and(eq(sessions.id, parsed.sessionId), gt(sessions.expiresAt, nowIso)));
 
-    return row ?? null;
+    if (row) return row;
+
+    // On Vercel ephemeral /tmp demo mode, different serverless instances have separate /tmp DBs.
+    // The HMAC signature + expiry are already verified, so resolve the user by embedded ID.
+    if (process.env.VERCEL === "1" && !process.env.DATABASE_URL) {
+      const idMatch = /^u(\d+)_/.exec(parsed.sessionId);
+      if (idMatch) {
+        const userId = Number(idMatch[1]);
+        const [fallbackUser] = await db
+          .select({
+            id: users.id,
+            name: users.name,
+            email: users.email,
+            role: users.role,
+          })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (fallbackUser && fallbackUser.role === parsed.role) {
+          return fallbackUser;
+        }
+      }
+    }
+
+    return null;
   } catch {
     return null;
   }

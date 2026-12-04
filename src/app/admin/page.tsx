@@ -196,8 +196,9 @@ function AdminPortalContent() {
   const [runSaving, setRunSaving] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
-  // Single Showtime Modal state
+  // Single Showtime Modal state (Create + Edit)
   const [stOpen, setStOpen] = useState(false);
+  const [editingShowtimeId, setEditingShowtimeId] = useState<number | null>(null);
   const [stMovieId, setStMovieId] = useState("");
   const [stHallId, setStHallId] = useState("");
   const [stStartsAt, setStStartsAt] = useState(() => `${addDaysIso(1)}T18:30`);
@@ -205,17 +206,19 @@ function AdminPortalContent() {
   const [stVipPhp, setStVipPhp] = useState("550");
   const [stError, setStError] = useState<string | null>(null);
 
-  // City / Cinema / Hall Modals state
+  // City / Cinema / Hall Modals state (Create + Edit)
   const [cityOpen, setCityOpen] = useState(false);
   const [cityName, setCityName] = useState("");
   const [locError, setLocError] = useState<string | null>(null);
 
   const [cinemaOpen, setCinemaOpen] = useState(false);
+  const [editingCinemaId, setEditingCinemaId] = useState<number | null>(null);
   const [cinemaCityId, setCinemaCityId] = useState("");
   const [cinemaName, setCinemaName] = useState("");
   const [cinemaAddress, setCinemaAddress] = useState("");
 
   const [hallOpen, setHallOpen] = useState(false);
+  const [editingHallId, setEditingHallId] = useState<number | null>(null);
   const [hallCinemaId, setHallCinemaId] = useState("");
   const [hallName, setHallName] = useState("");
   const [hallScreenType, setHallScreenType] =
@@ -224,12 +227,14 @@ function AdminPortalContent() {
   const [hallCols, setHallCols] = useState("10");
   const [hallVipRows, setHallVipRows] = useState("F,G");
 
-  // Coupon Modal state
+  // Coupon Modal state (Create + Edit)
   const [cpOpen, setCpOpen] = useState(false);
+  const [editingCouponId, setEditingCouponId] = useState<number | null>(null);
   const [cpCode, setCpCode] = useState("");
   const [cpType, setCpType] = useState<"percent" | "fixed">("percent");
   const [cpVal, setCpVal] = useState("15");
   const [cpMinPhp, setCpMinPhp] = useState("400");
+  const [cpError, setCpError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -533,27 +538,67 @@ function AdminPortalContent() {
     }
   }
 
-  async function createShowtime(e: React.FormEvent) {
-    e.preventDefault();
-    setStError(null);
-    const res = await fetch("/api/showtimes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        movieId: Number(stMovieId),
-        hallId: Number(stHallId),
-        startsAt: stStartsAt.length === 16 ? `${stStartsAt}:00` : stStartsAt,
-        basePriceCents: Math.round(Number(stBasePhp) * 100),
-        vipPriceCents: Math.round(Number(stVipPhp) * 100),
-      }),
-    });
+  async function deleteMovie(movie: MovieRow) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/movies/${movie.id}`, { method: "DELETE" });
     const data = await res.json();
     if (!res.ok) {
-      setStError(data.error ?? "Failed to schedule showtime.");
+      setErrorBanner(data.error ?? "Failed to delete movie.");
+      return;
+    }
+    setBanner(`Deleted movie "${movie.title}".`);
+    await loadAll();
+  }
+
+  function openEditShowtime(s: ShowtimeRow) {
+    setEditingShowtimeId(s.id);
+    setStMovieId(String(s.movieId));
+    setStHallId(String(s.hallId));
+    setStStartsAt(s.startsAt.slice(0, 16));
+    setStBasePhp(String(Math.round(s.basePriceCents / 100)));
+    setStVipPhp(String(Math.round(s.vipPriceCents / 100)));
+    setStError(null);
+    setStOpen(true);
+  }
+
+  async function saveShowtime(e: React.FormEvent) {
+    e.preventDefault();
+    setStError(null);
+    const isEdit = editingShowtimeId !== null;
+    const res = await fetch(
+      isEdit ? `/api/showtimes/${editingShowtimeId}` : "/api/showtimes",
+      {
+        method: isEdit ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(isEdit ? {} : { movieId: Number(stMovieId) }),
+          hallId: Number(stHallId),
+          startsAt: stStartsAt.length === 16 ? `${stStartsAt}:00` : stStartsAt,
+          basePriceCents: Math.round(Number(stBasePhp) * 100),
+          vipPriceCents: Math.round(Number(stVipPhp) * 100),
+        }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      setStError(data.error ?? "Failed to save showtime.");
       return;
     }
     setStOpen(false);
-    setBanner("Showtime scheduled.");
+    setEditingShowtimeId(null);
+    setBanner(isEdit ? "Showtime updated." : "Showtime scheduled.");
+    await loadAll();
+  }
+
+  async function deleteShowtime(id: number) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/showtimes/${id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorBanner(data.error ?? "Failed to delete showtime.");
+      return;
+    }
+    setBanner("Showtime deleted.");
     await loadAll();
   }
 
@@ -576,36 +621,89 @@ function AdminPortalContent() {
     await loadAll();
   }
 
-  async function createCinema(e: React.FormEvent) {
+  function openEditCinema(c: CinemaRow) {
+    setLocError(null);
+    setEditingCinemaId(c.id);
+    setCinemaCityId(String(c.cityId));
+    setCinemaName(c.name);
+    setCinemaAddress(c.address);
+    setCinemaOpen(true);
+  }
+
+  async function saveCinema(e: React.FormEvent) {
     e.preventDefault();
     setLocError(null);
+    const isEdit = editingCinemaId !== null;
     const res = await fetch("/api/locations", {
-      method: "POST",
+      method: isEdit ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "cinema",
-        cityId: Number(cinemaCityId),
-        name: cinemaName,
-        address: cinemaAddress,
-      }),
+      body: JSON.stringify(
+        isEdit
+          ? {
+              id: editingCinemaId,
+              cityId: Number(cinemaCityId),
+              name: cinemaName,
+              address: cinemaAddress,
+            }
+          : {
+              type: "cinema",
+              cityId: Number(cinemaCityId),
+              name: cinemaName,
+              address: cinemaAddress,
+            }
+      ),
     });
     const data = await res.json();
     if (!res.ok) {
-      setLocError(data.error ?? "Failed to add cinema.");
+      setLocError(data.error ?? "Failed to save cinema.");
       return;
     }
     setCinemaOpen(false);
+    setEditingCinemaId(null);
     setCinemaName("");
     setCinemaAddress("");
-    setBanner(`Added cinema "${data.cinema.name}".`);
+    setBanner(
+      isEdit
+        ? `Updated cinema "${data.cinema.name}".`
+        : `Added cinema "${data.cinema.name}".`
+    );
     await loadAll();
   }
 
-  async function createHall(e: React.FormEvent) {
+  async function deleteCinema(c: CinemaRow) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/locations?cinemaId=${c.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorBanner(data.error ?? "Failed to delete cinema.");
+      return;
+    }
+    setBanner(`Deleted cinema "${c.name}".`);
+    await loadAll();
+  }
+
+  function openEditHall(h: HallRow) {
+    setLocError(null);
+    setEditingHallId(h.id);
+    setHallCinemaId(String(h.cinemaId));
+    setHallName(h.name);
+    setHallScreenType(
+      (SCREEN_TYPES.includes(h.screenType as (typeof SCREEN_TYPES)[number])
+        ? h.screenType
+        : "Classic") as (typeof SCREEN_TYPES)[number]
+    );
+    setHallRows(String(h.rowsCount));
+    setHallCols(String(h.colsCount));
+    setHallVipRows(h.vipRows);
+    setHallOpen(true);
+  }
+
+  async function saveHall(e: React.FormEvent) {
     e.preventDefault();
     setLocError(null);
-    const res = await fetch("/api/halls", {
-      method: "POST",
+    const isEdit = editingHallId !== null;
+    const res = await fetch(isEdit ? `/api/halls/${editingHallId}` : "/api/halls", {
+      method: isEdit ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         cinemaId: Number(hallCinemaId),
@@ -618,34 +716,99 @@ function AdminPortalContent() {
     });
     const data = await res.json();
     if (!res.ok) {
-      setLocError(data.error ?? "Failed to add hall.");
+      setLocError(data.error ?? "Failed to save hall.");
       return;
     }
     setHallOpen(false);
+    setEditingHallId(null);
     setHallName("");
-    setBanner(`Added hall "${data.hall.name}" (${data.hall.screenType}).`);
+    setBanner(
+      isEdit
+        ? `Updated hall "${data.hall.name}" (${data.hall.screenType}).`
+        : `Added hall "${data.hall.name}" (${data.hall.screenType}).`
+    );
     await loadAll();
   }
 
-  async function createCoupon(e: React.FormEvent) {
+  async function deleteHall(h: HallRow) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/halls/${h.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorBanner(data.error ?? "Failed to delete hall.");
+      return;
+    }
+    setBanner(`Deleted hall "${h.name}".`);
+    await loadAll();
+  }
+
+  function openEditCoupon(c: CouponRow) {
+    setCpError(null);
+    setEditingCouponId(c.id);
+    setCpCode(c.code);
+    setCpType(c.discountType === "fixed" ? "fixed" : "percent");
+    setCpVal(
+      c.discountType === "fixed"
+        ? String(Math.round(c.discountValue / 100))
+        : String(c.discountValue)
+    );
+    setCpMinPhp(String(Math.round(c.minSpendCents / 100)));
+    setCpOpen(true);
+  }
+
+  async function saveCoupon(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/coupons", {
-      method: "POST",
+    setCpError(null);
+    const isEdit = editingCouponId !== null;
+    const res = await fetch(
+      isEdit ? `/api/coupons/${editingCouponId}` : "/api/coupons",
+      {
+        method: isEdit ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: cpCode,
+          discountType: cpType,
+          discountValue:
+            cpType === "percent" ? Number(cpVal) : Math.round(Number(cpVal) * 100),
+          minSpendCents: Math.round(Number(cpMinPhp) * 100),
+        }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      setCpError(data.error ?? "Failed to save coupon.");
+      return;
+    }
+    setCpOpen(false);
+    setEditingCouponId(null);
+    setCpCode("");
+    setBanner(isEdit ? "Promo coupon updated." : "Promo coupon created.");
+    await loadAll();
+  }
+
+  async function toggleCouponActive(c: CouponRow) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/coupons/${c.id}`, {
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        code: cpCode,
-        discountType: cpType,
-        discountValue:
-          cpType === "percent" ? Number(cpVal) : Math.round(Number(cpVal) * 100),
-        minSpendCents: Math.round(Number(cpMinPhp) * 100),
-      }),
+      body: JSON.stringify({ active: !c.active }),
     });
     if (res.ok) {
-      setCpOpen(false);
-      setCpCode("");
-      setBanner("Promo coupon created.");
+      setBanner(`Coupon ${c.code} ${!c.active ? "enabled" : "disabled"}.`);
       await loadAll();
     }
+  }
+
+  async function deleteCoupon(c: CouponRow) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/coupons/${c.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setErrorBanner(data.error ?? "Failed to delete coupon.");
+      return;
+    }
+    setBanner(`Deleted coupon ${c.code}.`);
+    await loadAll();
   }
 
   async function resetDb() {
@@ -853,13 +1016,22 @@ function AdminPortalContent() {
                           </select>
                         </td>
                         <td data-label="Actions">
-                          <button
-                            type="button"
-                            onClick={() => openScheduleRunForMovie(m)}
-                            className="min-h-[38px] rounded border border-[var(--primary)] bg-[var(--primary-tint)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--primary)] hover:text-white"
-                          >
-                            Schedule Run
-                          </button>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openScheduleRunForMovie(m)}
+                              className="min-h-[38px] rounded border border-[var(--primary)] bg-[var(--primary-tint)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--primary)] hover:text-white"
+                            >
+                              Schedule Run
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteMovie(m)}
+                              className="min-h-[38px] rounded border border-[var(--danger)]/50 px-2.5 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)]"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -875,6 +1047,7 @@ function AdminPortalContent() {
                 <button
                   type="button"
                   onClick={() => {
+                    setEditingShowtimeId(null);
                     setStError(null);
                     setStOpen(true);
                   }}
@@ -893,6 +1066,7 @@ function AdminPortalContent() {
                       <th>Starts At</th>
                       <th>Price</th>
                       <th>Booked</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -913,6 +1087,25 @@ function AdminPortalContent() {
                         </td>
                         <td data-label="Booked" className="font-mono-code">
                           {s.bookedSeats}/{s.totalSeats}
+                        </td>
+                        <td data-label="Actions">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditShowtime(s)}
+                              className="min-h-[34px] rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold hover:border-[var(--primary)]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={s.bookedSeats > 0}
+                              onClick={() => void deleteShowtime(s.id)}
+                              className="min-h-[34px] rounded border border-[var(--danger)]/50 px-2.5 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)] disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -943,6 +1136,9 @@ function AdminPortalContent() {
                     type="button"
                     onClick={() => {
                       setLocError(null);
+                      setEditingCinemaId(null);
+                      setCinemaName("");
+                      setCinemaAddress("");
                       setCinemaOpen(true);
                     }}
                     className="min-h-[44px] rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold"
@@ -953,6 +1149,8 @@ function AdminPortalContent() {
                     type="button"
                     onClick={() => {
                       setLocError(null);
+                      setEditingHallId(null);
+                      setHallName("");
                       setHallOpen(true);
                     }}
                     className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
@@ -980,17 +1178,36 @@ function AdminPortalContent() {
                           <h2 className="font-display text-lg font-bold">{cinema.name}</h2>
                           <p className="text-xs text-[var(--text-muted)]">{cinema.address}</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLocError(null);
-                            setHallCinemaId(String(cinema.id));
-                            setHallOpen(true);
-                          }}
-                          className="min-h-[36px] shrink-0 rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold"
-                        >
-                          + Hall
-                        </button>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditCinema(cinema)}
+                            className="min-h-[34px] shrink-0 rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={cinemaHalls.length > 0}
+                            onClick={() => void deleteCinema(cinema)}
+                            className="min-h-[34px] shrink-0 rounded border border-[var(--danger)]/50 px-2.5 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)] disabled:opacity-40"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocError(null);
+                              setEditingHallId(null);
+                              setHallCinemaId(String(cinema.id));
+                              setHallName("");
+                              setHallOpen(true);
+                            }}
+                            className="min-h-[34px] shrink-0 rounded border border-[var(--primary)] bg-[var(--primary-tint)] px-2.5 text-xs font-semibold"
+                          >
+                            + Hall
+                          </button>
+                        </div>
                       </div>
 
                       {cinemaHalls.length === 0 ? (
@@ -1009,11 +1226,27 @@ function AdminPortalContent() {
                                 <span className="font-mono-code ml-1 rounded bg-[var(--primary-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text)]">
                                   {h.screenType}
                                 </span>
+                                <span className="font-mono-code ml-2 text-[var(--text-muted)]">
+                                  {h.rowsCount}x{h.colsCount} ({h.rowsCount * h.colsCount} seats)
+                                  {h.vipRows ? ` | VIP: ${h.vipRows}` : ""}
+                                </span>
                               </div>
-                              <span className="font-mono-code text-[var(--text-muted)]">
-                                {h.rowsCount}x{h.colsCount} ({h.rowsCount * h.colsCount} seats)
-                                {h.vipRows ? ` | VIP: ${h.vipRows}` : ""}
-                              </span>
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditHall(h)}
+                                  className="min-h-[30px] rounded border border-[var(--border-strong)] bg-[var(--surface)] px-2 text-xs font-semibold"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteHall(h)}
+                                  className="min-h-[30px] rounded border border-[var(--danger)]/50 px-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)]"
+                                >
+                                  Delete
+                                </button>
+                              </div>
                             </li>
                           ))}
                         </ul>
@@ -1030,7 +1263,15 @@ function AdminPortalContent() {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setCpOpen(true)}
+                  onClick={() => {
+                    setEditingCouponId(null);
+                    setCpError(null);
+                    setCpCode("");
+                    setCpType("percent");
+                    setCpVal("15");
+                    setCpMinPhp("400");
+                    setCpOpen(true);
+                  }}
                   className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
                 >
                   Create Coupon
@@ -1045,6 +1286,7 @@ function AdminPortalContent() {
                       <th>Discount</th>
                       <th>Min Spend</th>
                       <th>Status</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1064,6 +1306,31 @@ function AdminPortalContent() {
                         </td>
                         <td data-label="Status" className="font-mono-code">
                           {c.active ? "ACTIVE" : "INACTIVE"}
+                        </td>
+                        <td data-label="Actions">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditCoupon(c)}
+                              className="min-h-[34px] rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold hover:border-[var(--primary)]"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void toggleCouponActive(c)}
+                              className="min-h-[34px] rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold"
+                            >
+                              {c.active ? "Disable" : "Enable"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteCoupon(c)}
+                              className="min-h-[34px] rounded border border-[var(--danger)]/50 px-2.5 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)]"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1548,20 +1815,24 @@ function AdminPortalContent() {
       {/* Single Showtime Modal */}
       <ModalDialog
         open={stOpen}
-        onClose={() => setStOpen(false)}
-        title="Schedule Single Showtime"
+        onClose={() => {
+          setStOpen(false);
+          setEditingShowtimeId(null);
+        }}
+        title={editingShowtimeId ? "Edit Showtime" : "Schedule Single Showtime"}
         titleId="adm-st-title"
       >
-        <form onSubmit={createShowtime} className="space-y-3">
+        <form onSubmit={saveShowtime} className="space-y-3">
           <div>
             <label htmlFor="adm-st-mv" className="mb-1 block text-xs text-[var(--text-muted)]">
               Movie
             </label>
             <select
               id="adm-st-mv"
+              disabled={editingShowtimeId !== null}
               value={stMovieId}
               onChange={(e) => setStMovieId(e.target.value)}
-              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm disabled:opacity-60"
             >
               {movies.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -1678,14 +1949,17 @@ function AdminPortalContent() {
         </form>
       </ModalDialog>
 
-      {/* Add Cinema Modal */}
+      {/* Add / Edit Cinema Modal */}
       <ModalDialog
         open={cinemaOpen}
-        onClose={() => setCinemaOpen(false)}
-        title="Add Cinema Branch"
+        onClose={() => {
+          setCinemaOpen(false);
+          setEditingCinemaId(null);
+        }}
+        title={editingCinemaId ? "Edit Cinema Branch" : "Add Cinema Branch"}
         titleId="adm-cinema-title"
       >
-        <form onSubmit={createCinema} className="space-y-3">
+        <form onSubmit={saveCinema} className="space-y-3">
           <div>
             <label htmlFor="adm-cinema-city" className="mb-1 block text-xs text-[var(--text-muted)]">
               City
@@ -1745,14 +2019,17 @@ function AdminPortalContent() {
         </form>
       </ModalDialog>
 
-      {/* Add Hall / Screen Format Modal */}
+      {/* Add / Edit Hall / Screen Format Modal */}
       <ModalDialog
         open={hallOpen}
-        onClose={() => setHallOpen(false)}
-        title="Add Auditorium Hall & Format"
+        onClose={() => {
+          setHallOpen(false);
+          setEditingHallId(null);
+        }}
+        title={editingHallId ? "Edit Auditorium Hall & Format" : "Add Auditorium Hall & Format"}
         titleId="adm-hall-title"
       >
-        <form onSubmit={createHall} className="space-y-3">
+        <form onSubmit={saveHall} className="space-y-3">
           <div>
             <label htmlFor="adm-hall-cinema" className="mb-1 block text-xs text-[var(--text-muted)]">
               Cinema Branch
@@ -1865,11 +2142,14 @@ function AdminPortalContent() {
       {/* Coupon Modal */}
       <ModalDialog
         open={cpOpen}
-        onClose={() => setCpOpen(false)}
-        title="Create Promo Coupon"
+        onClose={() => {
+          setCpOpen(false);
+          setEditingCouponId(null);
+        }}
+        title={editingCouponId ? "Edit Promo Coupon" : "Create Promo Coupon"}
         titleId="adm-cp-title"
       >
-        <form onSubmit={createCoupon} className="space-y-3">
+        <form onSubmit={saveCoupon} className="space-y-3">
           <div>
             <label htmlFor="adm-cp-code" className="mb-1 block text-xs text-[var(--text-muted)]">
               Code
@@ -1928,11 +2208,16 @@ function AdminPortalContent() {
               />
             </div>
           </div>
+          {cpError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {cpError}
+            </p>
+          )}
           <button
             type="submit"
             className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
           >
-            Create Coupon
+            {editingCouponId ? "Update Coupon" : "Create Coupon"}
           </button>
         </form>
       </ModalDialog>

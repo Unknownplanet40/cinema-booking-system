@@ -171,6 +171,11 @@ export default function LoginPage() {
             </div>
           ))}
         </div>
+        <div className="mt-3 border-t border-[var(--border)] pt-3 text-center">
+          <Link href="/demo" className="text-xs font-semibold text-[var(--primary)] hover:underline">
+            Open Evaluator &amp; Demo Guide
+          </Link>
+        </div>
       </section>
     </div>
   );
