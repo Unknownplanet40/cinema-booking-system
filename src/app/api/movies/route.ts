@@ -9,6 +9,7 @@ import { slugifyTitle } from "@/lib/seats";
 const createMovieSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(120),
   genre: z.string().trim().min(1, "Genre is required").max(60),
+  language: z.string().trim().min(1).max(40).default("English"),
   durationMin: z.coerce.number().int().min(30).max(360),
   rating: z.enum(["G", "PG", "PG-13", "R"]),
   director: z.string().trim().min(1, "Director is required").max(100),
@@ -16,6 +17,10 @@ const createMovieSchema = z.object({
   posterTone: z
     .enum(["amber", "crimson", "teal", "slate", "emerald", "indigo"])
     .default("amber"),
+  posterUrl: z.string().trim().url().optional().or(z.literal("")),
+  backdropUrl: z.string().trim().url().optional().or(z.literal("")),
+  trailerKey: z.string().trim().max(40).optional().or(z.literal("")),
+  tmdbId: z.coerce.number().int().positive().optional().nullable(),
   status: z.enum(["now_showing", "coming_soon", "archived"]).default("now_showing"),
   releaseDate: z.string().trim().min(4).max(32),
 });
@@ -34,11 +39,9 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     if (!hasPermission(role, "movies:write")) {
-      return NextResponse.json(
-        { error: "Manager or Admin role required to manage movies." },
-        { status: 403 }
-      );
+      return NextResponse.json({ error: "Manager or Admin role required." }, { status: 403 });
     }
 
     const body = await request.json();
@@ -62,6 +65,10 @@ export async function POST(request: Request) {
       .insert(movies)
       .values({
         ...parsed.data,
+        posterUrl: parsed.data.posterUrl || null,
+        backdropUrl: parsed.data.backdropUrl || null,
+        trailerKey: parsed.data.trailerKey || null,
+        tmdbId: parsed.data.tmdbId ?? null,
         slug,
       })
       .returning();

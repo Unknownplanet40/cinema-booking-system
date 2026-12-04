@@ -9,7 +9,7 @@ async function main() {
   if (result.seeded) {
     console.log(reset ? "Database reset and seeded." : "Database seeded.");
   } else {
-    console.log("Database already contains data. Skipping seed (pass --reset to overwrite).");
+    console.log("Database already contains data. Skipping seed.");
   }
   client.close();
 }

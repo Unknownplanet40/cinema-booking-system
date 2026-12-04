@@ -7,9 +7,7 @@ type Theme = "dark" | "light";
 
 function applyTheme(theme: Theme) {
   const meta = document.querySelector('meta[name="color-scheme"]');
-  if (meta) {
-    meta.setAttribute("content", theme);
-  }
+  if (meta) meta.setAttribute("content", theme);
   document.documentElement.dataset.theme = theme;
 }
 
@@ -19,7 +17,6 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     const current = document.documentElement.dataset.theme === "light" ? "light" : "dark";
     setTheme(current);
-
     function onStorage(e: StorageEvent) {
       if (e.key === "color-scheme") {
         const next: Theme = e.newValue === "light" ? "light" : "dark";
@@ -38,7 +35,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
     try {
       window.localStorage.setItem("color-scheme", next);
     } catch {
-      // Ignore storage restrictions.
+      // Ignore storage errors.
     }
   }
 
@@ -50,18 +47,14 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       onClick={toggleTheme}
       aria-label={label}
       title={label}
-      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm font-medium text-[var(--text)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-xs font-semibold text-[var(--text)] hover:border-[var(--border-strong)]"
     >
       {theme === "dark" ? (
         <SunIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
       ) : (
-        <MoonIcon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+        <MoonIcon className="h-4 w-4 shrink-0 text-[var(--primary)]" />
       )}
-      {!compact && (
-        <span className="truncate">
-          {theme === "dark" ? "Light Mode" : "Dark Mode"}
-        </span>
-      )}
+      {!compact && <span>{theme === "dark" ? "Light" : "Dark"}</span>}
     </button>
   );
 }

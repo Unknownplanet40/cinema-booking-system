@@ -11,7 +11,7 @@ export function resolveDatabaseUrl(): string {
     return process.env.DATABASE_URL;
   }
   if (process.env.VERCEL === "1") {
-    return "file:/tmp/cinema-booking.db";
+    return "file:/tmp/cineview-cinema.db";
   }
   return "file:./data/cinema.db";
 }
@@ -38,14 +38,14 @@ type GlobalDbState = {
 };
 
 const globalForDb = globalThis as unknown as {
-  __marqueeDbState?: GlobalDbState;
+  __cineviewDbState?: GlobalDbState;
 };
 
 function getState(): GlobalDbState {
-  if (!globalForDb.__marqueeDbState) {
-    globalForDb.__marqueeDbState = {};
+  if (!globalForDb.__cineviewDbState) {
+    globalForDb.__cineviewDbState = {};
   }
-  return globalForDb.__marqueeDbState;
+  return globalForDb.__cineviewDbState;
 }
 
 export function getDb(): { client: Client; db: LibSQLDatabase<typeof schema> } {
@@ -72,7 +72,7 @@ export async function ensureDbReady(): Promise<LibSQLDatabase<typeof schema>> {
     state.readyPromise = (async () => {
       await client.execute("PRAGMA foreign_keys = ON;");
       const tableCheck = await client.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='movies';"
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='cities';"
       );
       if (tableCheck.rows.length === 0) {
         const migrationsFolder = path.join(process.cwd(), "drizzle");

@@ -2,30 +2,53 @@ import { asc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ensureDbReady } from "@/db";
-import { halls } from "@/db/schema";
+import { cinemas, cities, halls } from "@/db/schema";
 import { getRequestRole, hasPermission } from "@/lib/roles";
 
 const createHallSchema = z.object({
-  name: z.string().trim().min(2, "Hall name is required").max(80),
-  screenType: z.enum(["Standard", "IMAX", "Dolby"]),
-  rowsCount: z.coerce.number().int().min(2).max(16),
-  colsCount: z.coerce.number().int().min(4).max(18),
+  cinemaId: z.coerce.number().int().positive(),
+  name: z.string().trim().min(2).max(80),
+  screenType: z.enum([
+    "Classic",
+    "IMAX",
+    "Infinity Vision",
+    "Director's Cut",
+    "Lounge Recliners",
+    "4DX",
+  ]),
+  rowsCount: z.coerce.number().int().min(2).max(14),
+  colsCount: z.coerce.number().int().min(4).max(16),
   vipRows: z.string().trim().max(40).default(""),
 });
 
 function normalizeVipRows(raw: string, rowsCount: number): string {
-  const maxLetterCode = 64 + rowsCount;
+  const maxCode = 64 + rowsCount;
   const letters = raw
     .split(",")
     .map((s) => s.trim().toUpperCase())
-    .filter((s) => /^[A-Z]$/.test(s) && s.charCodeAt(0) <= maxLetterCode);
+    .filter((s) => /^[A-Z]$/.test(s) && s.charCodeAt(0) <= maxCode);
   return Array.from(new Set(letters)).sort().join(",");
 }
 
 export async function GET() {
   try {
     const db = await ensureDbReady();
-    const list = await db.select().from(halls).orderBy(asc(halls.id));
+    const list = await db
+      .select({
+        id: halls.id,
+        cinemaId: halls.cinemaId,
+        name: halls.name,
+        screenType: halls.screenType,
+        rowsCount: halls.rowsCount,
+        colsCount: halls.colsCount,
+        vipRows: halls.vipRows,
+        cinemaName: cinemas.name,
+        cityName: cities.name,
+      })
+      .from(halls)
+      .innerJoin(cinemas, eq(halls.cinemaId, cinemas.id))
+      .innerJoin(cities, eq(cinemas.cityId, cities.id))
+      .orderBy(asc(halls.id));
     return NextResponse.json({ halls: list });
   } catch (err) {
     console.error("GET /api/halls failed:", err);
@@ -36,11 +59,9 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     if (!hasPermission(role, "halls:write")) {
-      return NextResponse.json(
-        { error: "Manager or Admin role required to manage halls." },
-        { status: 403 }
-      );
+      return NextResponse.json({ error: "Manager or Admin role required." }, { status: 403 });
     }
 
     const body = await request.json();
@@ -53,26 +74,15 @@ export async function POST(request: Request) {
     }
 
     const db = await ensureDbReady();
-    const existing = await db
-      .select({ id: halls.id })
-      .from(halls)
-      .where(eq(halls.name, parsed.data.name));
-    if (existing.length > 0) {
-      return NextResponse.json(
-        { error: "A hall with this name already exists." },
-        { status: 409 }
-      );
-    }
-
-    const vipRows = normalizeVipRows(parsed.data.vipRows, parsed.data.rowsCount);
     const [created] = await db
       .insert(halls)
       .values({
+        cinemaId: parsed.data.cinemaId,
         name: parsed.data.name,
         screenType: parsed.data.screenType,
         rowsCount: parsed.data.rowsCount,
         colsCount: parsed.data.colsCount,
-        vipRows,
+        vipRows: normalizeVipRows(parsed.data.vipRows, parsed.data.rowsCount),
       })
       .returning();
 

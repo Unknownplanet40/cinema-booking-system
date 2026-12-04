@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
-import { AppShell } from "@/components/AppShell";
-import { RoleProvider } from "@/components/RoleProvider";
+import { AuthProvider } from "@/components/AuthProvider";
+import { Navbar } from "@/components/Navbar";
 import "./globals.css";
 
 const displayFont = Bricolage_Grotesque({
@@ -23,9 +23,9 @@ const monoFont = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MarqueeDesk | Cinema Ticketing & Box Office",
+  title: "CineView Cinema | Tickets, 3D Seat Preview & Box Office",
   description:
-    "Cinema ticketing, interactive seat reservations, and box-office operations dashboard.",
+    "Interactive cinema ticketing with multi-branch schedules, 3D seat-view auditorium previews, and snack bar ordering.",
 };
 
 const themeInitScript = `
@@ -58,13 +58,24 @@ export default function RootLayout({
         <meta name="color-scheme" content="dark" />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body>
+      <body className="flex min-h-dvh flex-col">
         <a href="#main-content" className="skip-link">
           Skip to main content
         </a>
-        <RoleProvider>
-          <AppShell>{children}</AppShell>
-        </RoleProvider>
+        <AuthProvider>
+          <Navbar />
+          <main id="main-content" tabIndex={-1} className="flex-1">
+            {children}
+          </main>
+          <footer className="border-t border-[var(--border)] bg-[var(--surface)] px-4 py-6 text-xs text-[var(--text-muted)]">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+              <p className="font-display font-semibold text-[var(--text)]">
+                CineView Cinema
+              </p>
+              <p>Metro Manila, Cebu &amp; Davao | Prices in PHP</p>
+            </div>
+          </footer>
+        </AuthProvider>
       </body>
     </html>
   );

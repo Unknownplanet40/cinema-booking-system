@@ -2,14 +2,8 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ensureDbReady } from "@/db";
-import { bookingSeats, halls, movies, showtimes } from "@/db/schema";
+import { bookingSeats, cinemas, cities, halls, movies, showtimes } from "@/db/schema";
 import { getRequestRole, hasPermission } from "@/lib/roles";
-
-const updateShowtimeSchema = z.object({
-  status: z.enum(["scheduled", "cancelled", "completed"]).optional(),
-  basePriceCents: z.coerce.number().int().min(100).max(50000).optional(),
-  vipPriceCents: z.coerce.number().int().min(100).max(50000).optional(),
-});
 
 export async function GET(
   _request: Request,
@@ -33,26 +27,26 @@ export async function GET(
         vipPriceCents: showtimes.vipPriceCents,
         status: showtimes.status,
         movieTitle: movies.title,
-        movieGenre: movies.genre,
-        movieDurationMin: movies.durationMin,
         movieRating: movies.rating,
-        movieDirector: movies.director,
-        movieSynopsis: movies.synopsis,
-        moviePosterTone: movies.posterTone,
+        movieDurationMin: movies.durationMin,
+        movieTrailerKey: movies.trailerKey,
+        movieBackdropUrl: movies.backdropUrl,
         hallName: halls.name,
         hallScreenType: halls.screenType,
         hallRowsCount: halls.rowsCount,
         hallColsCount: halls.colsCount,
         hallVipRows: halls.vipRows,
+        cinemaName: cinemas.name,
+        cityName: cities.name,
       })
       .from(showtimes)
       .innerJoin(movies, eq(showtimes.movieId, movies.id))
       .innerJoin(halls, eq(showtimes.hallId, halls.id))
+      .innerJoin(cinemas, eq(halls.cinemaId, cinemas.id))
+      .innerJoin(cities, eq(cinemas.cityId, cities.id))
       .where(eq(showtimes.id, showtimeId));
 
-    if (!row) {
-      return NextResponse.json({ error: "Showtime not found." }, { status: 404 });
-    }
+    if (!row) return NextResponse.json({ error: "Showtime not found." }, { status: 404 });
 
     const taken = await db
       .select({ seatCode: bookingSeats.seatCode })
@@ -77,17 +71,19 @@ export async function GET(
   }
 }
 
+const updateShowtimeSchema = z.object({
+  status: z.enum(["scheduled", "cancelled", "completed"]).optional(),
+});
+
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     if (!hasPermission(role, "showtimes:write")) {
-      return NextResponse.json(
-        { error: "Manager or Admin role required to update showtimes." },
-        { status: 403 }
-      );
+      return NextResponse.json({ error: "Manager or Admin role required." }, { status: 403 });
     }
 
     const { id } = await context.params;
@@ -99,10 +95,7 @@ export async function PATCH(
     const body = await request.json();
     const parsed = updateShowtimeSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message ?? "Invalid showtime update." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Invalid update." }, { status: 400 });
     }
 
     const db = await ensureDbReady();
@@ -112,49 +105,10 @@ export async function PATCH(
       .where(eq(showtimes.id, showtimeId))
       .returning();
 
-    if (!updated) {
-      return NextResponse.json({ error: "Showtime not found." }, { status: 404 });
-    }
-
+    if (!updated) return NextResponse.json({ error: "Showtime not found." }, { status: 404 });
     return NextResponse.json({ showtime: updated });
   } catch (err) {
     console.error("PATCH /api/showtimes/[id] failed:", err);
     return NextResponse.json({ error: "Failed to update showtime." }, { status: 500 });
-  }
-}
-
-export async function DELETE(
-  _request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
-  try {
-    const role = await getRequestRole();
-    if (!hasPermission(role, "showtimes:write")) {
-      return NextResponse.json(
-        { error: "Manager or Admin role required to delete showtimes." },
-        { status: 403 }
-      );
-    }
-
-    const { id } = await context.params;
-    const showtimeId = Number(id);
-    if (!Number.isInteger(showtimeId) || showtimeId <= 0) {
-      return NextResponse.json({ error: "Invalid showtime ID." }, { status: 400 });
-    }
-
-    const db = await ensureDbReady();
-    const [deleted] = await db
-      .delete(showtimes)
-      .where(eq(showtimes.id, showtimeId))
-      .returning();
-
-    if (!deleted) {
-      return NextResponse.json({ error: "Showtime not found." }, { status: 404 });
-    }
-
-    return NextResponse.json({ deletedId: deleted.id });
-  } catch (err) {
-    console.error("DELETE /api/showtimes/[id] failed:", err);
-    return NextResponse.json({ error: "Failed to delete showtime." }, { status: 500 });
   }
 }

@@ -21,24 +21,20 @@ export function ModalDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
   }, [open]);
 
   function handlePointerDown(e: React.PointerEvent<HTMLDialogElement>) {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const rect = dialog.getBoundingClientRect();
-    const outside =
+    if (
       e.clientX < rect.left ||
       e.clientX > rect.right ||
       e.clientY < rect.top ||
-      e.clientY > rect.bottom;
-    if (outside) {
+      e.clientY > rect.bottom
+    ) {
       onClose();
     }
   }
@@ -55,22 +51,24 @@ export function ModalDialog({
       }}
       onPointerDown={handlePointerDown}
     >
-      <div className="p-5 sm:p-6">
-        <div className="mb-4 flex items-start justify-between gap-4 border-b border-[var(--border)] pb-3">
-          <h1 id={titleId} className="font-display text-xl font-semibold text-[var(--text)]">
-            {title}
-          </h1>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
+      {open ? (
+        <div className="p-5 sm:p-6">
+          <div className="mb-4 flex items-start justify-between gap-4 border-b border-[var(--border)] pb-3">
+            <h1 id={titleId} className="font-display text-xl font-bold text-[var(--text)]">
+              {title}
+            </h1>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close dialog"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text)] hover:border-[var(--border-strong)]"
+            >
+              <CloseIcon className="h-4 w-4" />
+            </button>
+          </div>
+          {children}
         </div>
-        {children}
-      </div>
+      ) : null}
     </dialog>
   );
 }

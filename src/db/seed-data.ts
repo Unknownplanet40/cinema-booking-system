@@ -1,7 +1,21 @@
 import { count } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
+import { hashPassword } from "@/lib/auth";
 import * as schema from "./schema";
-import { bookingSeats, bookings, halls, movies, showtimes } from "./schema";
+import {
+  bookingSeats,
+  bookingSnacks,
+  bookings,
+  cinemas,
+  cities,
+  coupons,
+  halls,
+  movies,
+  sessions,
+  showtimes,
+  snacks,
+  users,
+} from "./schema";
 
 function formatLocalDayIso(dayOffset: number, hour: number, minute: number): string {
   const date = new Date();
@@ -15,25 +29,23 @@ function formatLocalDayIso(dayOffset: number, hour: number, minute: number): str
   return `${yyyy}-${mm}-${dd}T${hh}:${min}:00`;
 }
 
-function formatDateOnly(dayOffset: number): string {
-  const date = new Date();
-  date.setDate(date.getDate() + dayOffset);
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 export async function seedInitialData(
   db: LibSQLDatabase<typeof schema>,
   options: { reset?: boolean } = {}
 ) {
   if (options.reset) {
+    await db.delete(sessions);
+    await db.delete(bookingSnacks);
     await db.delete(bookingSeats);
     await db.delete(bookings);
     await db.delete(showtimes);
-    await db.delete(movies);
     await db.delete(halls);
+    await db.delete(cinemas);
+    await db.delete(cities);
+    await db.delete(movies);
+    await db.delete(snacks);
+    await db.delete(coupons);
+    await db.delete(users);
   } else {
     const [{ value: existingMovies }] = await db.select({ value: count() }).from(movies);
     if (existingMovies > 0) {
@@ -41,312 +53,526 @@ export async function seedInitialData(
     }
   }
 
+  const demoHash = hashPassword("Marquee123!");
+  const insertedUsers = await db
+    .insert(users)
+    .values([
+      {
+        name: "Olivia Vance",
+        email: "admin@cineview.local",
+        passwordHash: demoHash,
+        role: "admin",
+      },
+      {
+        name: "Daniel Brooks",
+        email: "manager@cineview.local",
+        passwordHash: demoHash,
+        role: "manager",
+      },
+      {
+        name: "Samira Patel",
+        email: "cashier@cineview.local",
+        passwordHash: demoHash,
+        role: "cashier",
+      },
+      {
+        name: "Elena Navarro",
+        email: "customer@cineview.local",
+        passwordHash: demoHash,
+        role: "customer",
+      },
+    ])
+    .returning();
+
+  const customerUser = insertedUsers[3];
+
+  const insertedCities = await db
+    .insert(cities)
+    .values([{ name: "Metro Manila" }, { name: "Cebu" }, { name: "Davao" }])
+    .returning();
+
+  const [manila, cebu, davao] = insertedCities;
+
+  const insertedCinemas = await db
+    .insert(cinemas)
+    .values([
+      {
+        cityId: manila.id,
+        name: "CineView BGC Flagship",
+        address: "High Street South, Bonifacio Global City",
+      },
+      {
+        cityId: manila.id,
+        name: "CineView Mall of Asia",
+        address: "Seaside Blvd, Pasay City",
+      },
+      {
+        cityId: cebu.id,
+        name: "CineView Ayala Center Cebu",
+        address: "Cebu Business Park, Cebu City",
+      },
+      {
+        cityId: davao.id,
+        name: "CineView Abreeza Davao",
+        address: "J.P. Laurel Ave, Davao City",
+      },
+    ])
+    .returning();
+
+  const [bgc, moa, cebuCin, davaoCin] = insertedCinemas;
+
   const insertedHalls = await db
     .insert(halls)
     .values([
       {
-        name: "Hall 1: Main Screen",
-        screenType: "IMAX",
+        cinemaId: bgc.id,
+        name: "Hall 1: Classic Velvet",
+        screenType: "Classic",
         rowsCount: 7,
         colsCount: 10,
         vipRows: "F,G",
       },
       {
-        name: "Hall 2: Studio Screen",
-        screenType: "Dolby",
+        cinemaId: bgc.id,
+        name: "Hall 2: Infinity Vision",
+        screenType: "Infinity Vision",
+        rowsCount: 8,
+        colsCount: 12,
+        vipRows: "G,H",
+      },
+      {
+        cinemaId: bgc.id,
+        name: "Hall 3: Director's Lounge",
+        screenType: "Lounge Recliners",
+        rowsCount: 4,
+        colsCount: 6,
+        vipRows: "C,D",
+      },
+      {
+        cinemaId: bgc.id,
+        name: "Hall 4: 4DX Motion",
+        screenType: "4DX",
         rowsCount: 6,
-        colsCount: 8,
+        colsCount: 10,
         vipRows: "E,F",
       },
       {
-        name: "Hall 3: Balcony Screen",
-        screenType: "Standard",
+        cinemaId: moa.id,
+        name: "MOA IMAX Laser",
+        screenType: "IMAX",
+        rowsCount: 8,
+        colsCount: 12,
+        vipRows: "G,H",
+      },
+      {
+        cinemaId: cebuCin.id,
+        name: "Cebu Director's Cut",
+        screenType: "Director's Cut",
         rowsCount: 5,
         colsCount: 8,
-        vipRows: "E",
+        vipRows: "D,E",
+      },
+      {
+        cinemaId: davaoCin.id,
+        name: "Davao Classic Screen",
+        screenType: "Classic",
+        rowsCount: 6,
+        colsCount: 10,
+        vipRows: "F",
       },
     ])
     .returning();
+
+  const [hClassic, hInfinity, hLounge, h4dx, hMoaImax, hCebuDir, hDavaoClassic] =
+    insertedHalls;
 
   const insertedMovies = await db
     .insert(movies)
     .values([
       {
-        title: "Midnight Signal",
-        slug: "midnight-signal",
-        genre: "Thriller",
-        durationMin: 128,
+        title: "Avengers: Doomsday",
+        slug: "avengers-doomsday",
+        genre: "Action",
+        language: "English",
+        durationMin: 152,
         rating: "PG-13",
-        director: "Nadia Alverez",
+        director: "Joe Russo",
         synopsis:
-          "A coastal radio technician intercepts a forgotten maritime frequency and traces its origin across three harbor towns before dawn.",
+          "Beloved heroes from three distinct universes are set on a deadly collision course and face an existential threat unlike anything they have ever encountered.",
         posterTone: "amber",
+        posterUrl: "https://image.tmdb.org/t/p/w500/jzPwsojjFStf5lR5Nm07w2hH56G.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/rObL4of4eFA8yWaN9pRFo9aOVNi.jpg",
+        trailerKey: "Wb8Tq_HD4E8",
+        tmdbId: 1003596,
         status: "now_showing",
-        releaseDate: formatDateOnly(-14),
+        releaseDate: "2026-12-16",
       },
       {
-        title: "The Amber Projectionist",
-        slug: "the-amber-projectionist",
-        genre: "Drama",
-        durationMin: 114,
-        rating: "PG",
-        director: "Julian Mercer",
-        synopsis:
-          "Inside a single-screen neighborhood theater facing demolition, a retired archivist restores an uncredited reel found in the booth.",
-        posterTone: "crimson",
-        status: "now_showing",
-        releaseDate: formatDateOnly(-9),
-      },
-      {
-        title: "Harbor of Glass",
-        slug: "harbor-of-glass",
-        genre: "Mystery",
-        durationMin: 136,
-        rating: "R",
-        director: "Sora Takahashi",
-        synopsis:
-          "An insurance investigator audits a sunken freighter manifest and uncovers two rival crews claiming the same cargo.",
-        posterTone: "teal",
-        status: "now_showing",
-        releaseDate: formatDateOnly(-5),
-      },
-      {
-        title: "Solstice Express",
-        slug: "solstice-express",
-        genre: "Adventure",
-        durationMin: 118,
-        rating: "PG",
-        director: "Mateo Silva",
-        synopsis:
-          "An overnight mountain railway carries five strangers through an unexpected winter storm toward a remote observatory.",
-        posterTone: "emerald",
-        status: "now_showing",
-        releaseDate: formatDateOnly(-2),
-      },
-      {
-        title: "Paper Orbit",
-        slug: "paper-orbit",
+        title: "Dune: Part Two",
+        slug: "dune-part-two",
         genre: "Sci-Fi",
-        durationMin: 122,
+        language: "English",
+        durationMin: 167,
         rating: "PG-13",
-        director: "Claire Lindqvist",
+        director: "Denis Villeneuve",
         synopsis:
-          "Engineers at a quiet desert tracking station race to decode telemetry from a probe thought lost thirty years earlier.",
-        posterTone: "indigo",
+          "Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen while on a path of revenge against the conspirators who destroyed his family.",
+        posterTone: "crimson",
+        posterUrl: "https://image.tmdb.org/t/p/w500/6izwz7rsy95ARzTR3poZ8H6c5pp.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/eZ239CUp1d6OryZEBPnO2n87gMG.jpg",
+        trailerKey: "U2Qp5pL3ovA",
+        tmdbId: 693134,
         status: "now_showing",
-        releaseDate: formatDateOnly(-21),
+        releaseDate: "2024-02-27",
       },
       {
-        title: "Last Train to Kyoto",
-        slug: "last-train-to-kyoto",
-        genre: "Drama",
-        durationMin: 109,
+        title: "Inside Out 2",
+        slug: "inside-out-2",
+        genre: "Animation",
+        language: "English",
+        durationMin: 97,
         rating: "PG",
-        director: "Kenji Watanabe",
+        director: "Kelsey Mann",
         synopsis:
-          "Two estranged siblings reunite during a rainy autumn evening to return an heirloom camera before midnight.",
+          "Teenager Riley's mind headquarters undergoes a sudden demolition to make room for new emotions when Anxiety shows up alongside Joy, Sadness, Anger, Fear, and Disgust.",
+        posterTone: "teal",
+        posterUrl: "https://image.tmdb.org/t/p/w500/vpnVM9B6NMmQpWeZvzLvDESb2QY.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/p5ozvmdgsmbWe0H8Xk7Rc8SCwAB.jpg",
+        trailerKey: "u69y5Ie519M",
+        tmdbId: 1022789,
+        status: "now_showing",
+        releaseDate: "2024-06-11",
+      },
+      {
+        title: "Oppenheimer",
+        slug: "oppenheimer",
+        genre: "Drama",
+        language: "English",
+        durationMin: 181,
+        rating: "R",
+        director: "Christopher Nolan",
+        synopsis:
+          "The story of J. Robert Oppenheimer's role in the development of the atomic bomb during World War II.",
         posterTone: "slate",
+        posterUrl: "https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/neeNHeXjMF5fXoCJRsOmkNGC7q.jpg",
+        trailerKey: "qiuSBWVdgLI",
+        tmdbId: 872585,
+        status: "now_showing",
+        releaseDate: "2023-07-19",
+      },
+      {
+        title: "Thunderbolts*",
+        slug: "thunderbolts",
+        genre: "Adventure",
+        language: "English",
+        durationMin: 127,
+        rating: "PG-13",
+        director: "Jake Schreier",
+        synopsis:
+          "After finding themselves ensnared in a death trap, seven disillusioned castoffs embark on a dangerous mission that forces them to confront the darkest corners of their pasts.",
+        posterTone: "emerald",
+        posterUrl: "https://image.tmdb.org/t/p/w500/hqcexYHbiTBfDIdDWxrxPtVndBX.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/rthMuZfFv4fqEU4JVbgSW9wQ8rs.jpg",
+        trailerKey: "7rs_HhSA7XY",
+        tmdbId: 986056,
+        status: "now_showing",
+        releaseDate: "2025-04-30",
+      },
+      {
+        title: "Avatar: Fire and Ash",
+        slug: "avatar-fire-and-ash",
+        genre: "Sci-Fi",
+        language: "English",
+        durationMin: 198,
+        rating: "PG-13",
+        director: "James Cameron",
+        synopsis:
+          "Jake Sully and Neytiri face a new threat on Pandora when they encounter the Ash People, a violent Na'vi tribe led by the ruthless Varang.",
+        posterTone: "indigo",
+        posterUrl: "https://image.tmdb.org/t/p/w500/bRBeSHfGHwkEpImlhxPmOcUsaeg.jpg",
+        backdropUrl: "https://image.tmdb.org/t/p/w1280/u8DU5fkLoM5tTRukzPC31oGPxaQ.jpg",
+        trailerKey: "Ma1x7ikpid8",
+        tmdbId: 83533,
         status: "coming_soon",
-        releaseDate: formatDateOnly(10),
+        releaseDate: "2025-12-17",
       },
     ])
     .returning();
 
-  const [hall1, hall2, hall3] = insertedHalls;
   const [m1, m2, m3, m4, m5] = insertedMovies;
 
   const insertedShowtimes = await db
     .insert(showtimes)
     .values([
+      // Avengers: Doomsday across all 4 themed formats + cities
       {
         movieId: m1.id,
-        hallId: hall1.id,
-        startsAt: formatLocalDayIso(0, 14, 0),
-        basePriceCents: 1400,
-        vipPriceCents: 2000,
+        hallId: hClassic.id,
+        startsAt: formatLocalDayIso(0, 13, 0),
+        basePriceCents: 36000,
+        vipPriceCents: 46000,
         status: "scheduled",
       },
       {
         movieId: m1.id,
-        hallId: hall1.id,
-        startsAt: formatLocalDayIso(0, 19, 30),
-        basePriceCents: 1600,
-        vipPriceCents: 2200,
-        status: "scheduled",
-      },
-      {
-        movieId: m2.id,
-        hallId: hall2.id,
-        startsAt: formatLocalDayIso(0, 15, 15),
-        basePriceCents: 1300,
-        vipPriceCents: 1800,
-        status: "scheduled",
-      },
-      {
-        movieId: m2.id,
-        hallId: hall3.id,
-        startsAt: formatLocalDayIso(0, 20, 0),
-        basePriceCents: 1200,
-        vipPriceCents: 1650,
-        status: "scheduled",
-      },
-      {
-        movieId: m3.id,
-        hallId: hall2.id,
-        startsAt: formatLocalDayIso(0, 18, 15),
-        basePriceCents: 1450,
-        vipPriceCents: 1950,
-        status: "scheduled",
-      },
-      {
-        movieId: m4.id,
-        hallId: hall3.id,
+        hallId: hInfinity.id,
         startsAt: formatLocalDayIso(0, 16, 30),
-        basePriceCents: 1200,
-        vipPriceCents: 1600,
-        status: "scheduled",
-      },
-      {
-        movieId: m5.id,
-        hallId: hall1.id,
-        startsAt: formatLocalDayIso(0, 22, 15),
-        basePriceCents: 1500,
-        vipPriceCents: 2100,
+        basePriceCents: 52000,
+        vipPriceCents: 65000,
         status: "scheduled",
       },
       {
         movieId: m1.id,
-        hallId: hall1.id,
-        startsAt: formatLocalDayIso(1, 13, 30),
-        basePriceCents: 1400,
-        vipPriceCents: 2000,
+        hallId: hLounge.id,
+        startsAt: formatLocalDayIso(0, 19, 45),
+        basePriceCents: 62000,
+        vipPriceCents: 74000,
         status: "scheduled",
       },
       {
-        movieId: m3.id,
-        hallId: hall1.id,
-        startsAt: formatLocalDayIso(1, 17, 0),
-        basePriceCents: 1600,
-        vipPriceCents: 2200,
+        movieId: m1.id,
+        hallId: h4dx.id,
+        startsAt: formatLocalDayIso(0, 21, 0),
+        basePriceCents: 59000,
+        vipPriceCents: 69000,
         status: "scheduled",
       },
       {
-        movieId: m4.id,
-        hallId: hall2.id,
-        startsAt: formatLocalDayIso(1, 14, 45),
-        basePriceCents: 1350,
-        vipPriceCents: 1850,
+        movieId: m1.id,
+        hallId: hMoaImax.id,
+        startsAt: formatLocalDayIso(1, 14, 15),
+        basePriceCents: 56000,
+        vipPriceCents: 68000,
+        status: "scheduled",
+      },
+      {
+        movieId: m1.id,
+        hallId: hCebuDir.id,
+        startsAt: formatLocalDayIso(1, 18, 0),
+        basePriceCents: 58000,
+        vipPriceCents: 70000,
+        status: "scheduled",
+      },
+      // Dune: Part Two
+      {
+        movieId: m2.id,
+        hallId: hInfinity.id,
+        startsAt: formatLocalDayIso(0, 12, 45),
+        basePriceCents: 52000,
+        vipPriceCents: 65000,
         status: "scheduled",
       },
       {
         movieId: m2.id,
-        hallId: hall3.id,
-        startsAt: formatLocalDayIso(2, 16, 0),
-        basePriceCents: 1200,
-        vipPriceCents: 1650,
+        hallId: hLounge.id,
+        startsAt: formatLocalDayIso(0, 16, 0),
+        basePriceCents: 62000,
+        vipPriceCents: 74000,
+        status: "scheduled",
+      },
+      {
+        movieId: m2.id,
+        hallId: hMoaImax.id,
+        startsAt: formatLocalDayIso(1, 19, 30),
+        basePriceCents: 56000,
+        vipPriceCents: 68000,
+        status: "scheduled",
+      },
+      // Inside Out 2
+      {
+        movieId: m3.id,
+        hallId: hClassic.id,
+        startsAt: formatLocalDayIso(0, 10, 30),
+        basePriceCents: 35000,
+        vipPriceCents: 44000,
+        status: "scheduled",
+      },
+      {
+        movieId: m3.id,
+        hallId: hDavaoClassic.id,
+        startsAt: formatLocalDayIso(1, 13, 30),
+        basePriceCents: 32000,
+        vipPriceCents: 41000,
+        status: "scheduled",
+      },
+      // Oppenheimer
+      {
+        movieId: m4.id,
+        hallId: hCebuDir.id,
+        startsAt: formatLocalDayIso(0, 15, 0),
+        basePriceCents: 54000,
+        vipPriceCents: 66000,
+        status: "scheduled",
+      },
+      {
+        movieId: m4.id,
+        hallId: hClassic.id,
+        startsAt: formatLocalDayIso(1, 19, 0),
+        basePriceCents: 36000,
+        vipPriceCents: 46000,
+        status: "scheduled",
+      },
+      // Thunderbolts*
+      {
+        movieId: m5.id,
+        hallId: h4dx.id,
+        startsAt: formatLocalDayIso(0, 17, 15),
+        basePriceCents: 58000,
+        vipPriceCents: 68000,
         status: "scheduled",
       },
       {
         movieId: m5.id,
-        hallId: hall2.id,
-        startsAt: formatLocalDayIso(2, 19, 45),
-        basePriceCents: 1450,
-        vipPriceCents: 1950,
+        hallId: hDavaoClassic.id,
+        startsAt: formatLocalDayIso(2, 16, 30),
+        basePriceCents: 34000,
+        vipPriceCents: 43000,
         status: "scheduled",
       },
     ])
     .returning();
 
-  const initialBookingsSpec = [
+  const insertedSnacks = await db
+    .insert(snacks)
+    .values([
+      {
+        name: "Large Butter Popcorn",
+        category: "Popcorn",
+        description: "Freshly popped cinema kernels with warm cultured butter.",
+        priceCents: 18500,
+      },
+      {
+        name: "Caramel & Cheddar Duo",
+        category: "Popcorn",
+        description: "Half glazed caramel, half sharp cheddar.",
+        priceCents: 22000,
+      },
+      {
+        name: "Max Box Combo",
+        category: "Combos",
+        description: "Large popcorn plus two 22oz fountain sodas.",
+        priceCents: 36000,
+      },
+      {
+        name: "Iced Fountain Soda",
+        category: "Drinks",
+        description: "22oz chilled cola, lemon-lime, or iced tea.",
+        priceCents: 9500,
+      },
+      {
+        name: "Loaded Cinema Nachos",
+        category: "Snacks",
+        description: "Warm tortilla chips with aged cheese sauce and jalapenos.",
+        priceCents: 21000,
+      },
+      {
+        name: "Classic All-Beef Hotdog",
+        category: "Snacks",
+        description: "Grilled frankfurter in a toasted brioche bun.",
+        priceCents: 14500,
+      },
+    ])
+    .returning();
+
+  await db.insert(coupons).values([
     {
-      bookingCode: "MD-48219A",
-      showtime: insertedShowtimes[0],
-      customerName: "Elena Navarro",
-      customerEmail: "elena.navarro@example.com",
-      issuedByRole: "cashier" as const,
-      status: "checked_in" as const,
-      seats: [
-        { code: "D5", tier: "standard" as const, price: 1400 },
-        { code: "D6", tier: "standard" as const, price: 1400 },
-      ],
+      code: "CINE20",
+      discountType: "percent",
+      discountValue: 20,
+      minSpendCents: 40000,
+      active: true,
     },
     {
-      bookingCode: "MD-73904B",
+      code: "WELCOME100",
+      discountType: "fixed",
+      discountValue: 10000,
+      minSpendCents: 45000,
+      active: true,
+    },
+    {
+      code: "VIP15",
+      discountType: "percent",
+      discountValue: 15,
+      minSpendCents: 60000,
+      active: true,
+    },
+  ]);
+
+  const [popcorn, , combo] = insertedSnacks;
+
+  const sampleBookings = [
+    {
+      bookingCode: "CV-48219A",
       showtime: insertedShowtimes[1],
+      userId: customerUser.id,
+      customerName: "Elena Navarro",
+      customerEmail: "customer@cineview.local",
+      issuedByRole: "customer" as const,
+      paymentMethod: "card" as const,
+      status: "confirmed" as const,
+      seats: [
+        { code: "E5", tier: "standard" as const, price: 52000 },
+        { code: "E6", tier: "standard" as const, price: 52000 },
+      ],
+      snackItems: [{ snack: combo, qty: 1 }],
+    },
+    {
+      bookingCode: "CV-73904B",
+      showtime: insertedShowtimes[0],
+      userId: null,
       customerName: "Marcus Bell",
       customerEmail: "marcus.bell@example.com",
       issuedByRole: "cashier" as const,
-      status: "confirmed" as const,
-      seats: [
-        { code: "F4", tier: "vip" as const, price: 2200 },
-        { code: "F5", tier: "vip" as const, price: 2200 },
-        { code: "F6", tier: "vip" as const, price: 2200 },
-      ],
-    },
-    {
-      bookingCode: "MD-19542C",
-      showtime: insertedShowtimes[2],
-      customerName: "Priya Nair",
-      customerEmail: "priya.nair@example.com",
-      issuedByRole: "manager" as const,
-      status: "confirmed" as const,
-      seats: [
-        { code: "C3", tier: "standard" as const, price: 1300 },
-        { code: "C4", tier: "standard" as const, price: 1300 },
-      ],
-    },
-    {
-      bookingCode: "MD-60488D",
-      showtime: insertedShowtimes[4],
-      customerName: "Tomasz Kowalski",
-      customerEmail: "tomasz.k@example.com",
-      issuedByRole: "cashier" as const,
+      paymentMethod: "cash" as const,
       status: "checked_in" as const,
       seats: [
-        { code: "E4", tier: "vip" as const, price: 1950 },
-        { code: "E5", tier: "vip" as const, price: 1950 },
+        { code: "F4", tier: "vip" as const, price: 46000 },
+        { code: "F5", tier: "vip" as const, price: 46000 },
       ],
+      snackItems: [{ snack: popcorn, qty: 2 }],
     },
     {
-      bookingCode: "MD-82710E",
-      showtime: insertedShowtimes[5],
-      customerName: "Hana Sato",
-      customerEmail: "hana.sato@example.com",
-      issuedByRole: "admin" as const,
+      bookingCode: "CV-19542C",
+      showtime: insertedShowtimes[2],
+      userId: null,
+      customerName: "Priya Nair",
+      customerEmail: "priya.nair@example.com",
+      issuedByRole: "customer" as const,
+      paymentMethod: "ewallet" as const,
       status: "confirmed" as const,
       seats: [
-        { code: "B4", tier: "standard" as const, price: 1200 },
-        { code: "B5", tier: "standard" as const, price: 1200 },
+        { code: "C3", tier: "vip" as const, price: 74000 },
+        { code: "C4", tier: "vip" as const, price: 74000 },
       ],
-    },
-    {
-      bookingCode: "MD-31956F",
-      showtime: insertedShowtimes[1],
-      customerName: "David Okafor",
-      customerEmail: "david.okafor@example.com",
-      issuedByRole: "cashier" as const,
-      status: "confirmed" as const,
-      seats: [
-        { code: "C7", tier: "standard" as const, price: 1600 },
-        { code: "C8", tier: "standard" as const, price: 1600 },
-      ],
+      snackItems: [],
     },
   ];
 
-  for (const spec of initialBookingsSpec) {
-    const totalCents = spec.seats.reduce((sum, s) => sum + s.price, 0);
-    const seatsSummary = spec.seats.map((s) => s.code).join(", ");
+  for (const spec of sampleBookings) {
+    const ticketsTotalCents = spec.seats.reduce((s, x) => s + x.price, 0);
+    const snacksTotalCents = spec.snackItems.reduce(
+      (s, x) => s + x.snack.priceCents * x.qty,
+      0
+    );
+    const totalCents = ticketsTotalCents + snacksTotalCents;
+
     const [created] = await db
       .insert(bookings)
       .values({
         bookingCode: spec.bookingCode,
         showtimeId: spec.showtime.id,
+        userId: spec.userId,
         customerName: spec.customerName,
         customerEmail: spec.customerEmail,
         issuedByRole: spec.issuedByRole,
-        seatsSummary,
+        seatsSummary: spec.seats.map((s) => s.code).join(", "),
         seatCount: spec.seats.length,
+        ticketsTotalCents,
+        snacksTotalCents,
+        discountCents: 0,
         totalCents,
+        paymentMethod: spec.paymentMethod,
         status: spec.status,
       })
       .returning();
@@ -360,6 +586,19 @@ export async function seedInitialData(
         priceCents: s.price,
       }))
     );
+
+    if (spec.snackItems.length > 0) {
+      await db.insert(bookingSnacks).values(
+        spec.snackItems.map((item) => ({
+          bookingId: created.id,
+          snackId: item.snack.id,
+          snackName: item.snack.name,
+          quantity: item.qty,
+          unitPriceCents: item.snack.priceCents,
+          totalCents: item.snack.priceCents * item.qty,
+        }))
+      );
+    }
   }
 
   return { seeded: true };

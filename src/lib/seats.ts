@@ -41,9 +41,9 @@ export function getSeatTier(seatCode: string, vipRows: string): "vip" | "standar
 }
 
 export function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat("en-US", {
+  return new Intl.NumberFormat("en-PH", {
     style: "currency",
-    currency: "USD",
+    currency: "PHP",
     minimumFractionDigits: 2,
   }).format(cents / 100);
 }
@@ -83,4 +83,68 @@ export function slugifyTitle(title: string): string {
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+export type SeatTelemetry = {
+  distanceMeters: number;
+  fovDegrees: number;
+  offsetMeters: number;
+  offsetLabel: string;
+  seatScore: number;
+  tierLabel: "SWEET SPOT" | "UP CLOSE" | "WIDE VIEW" | "VIP RECLINER";
+};
+
+export function computeSeatTelemetry(
+  seatCode: string,
+  rowsCount: number,
+  colsCount: number,
+  isVip: boolean
+): SeatTelemetry {
+  const parsed = parseSeatCode(seatCode) ?? { row: "D", col: Math.ceil(colsCount / 2) };
+  const rowIndex = Math.max(0, parsed.row.charCodeAt(0) - 65);
+  const centerCol = (colsCount + 1) / 2;
+  const colDelta = parsed.col - centerCol;
+
+  const rowSpacing = 1.45;
+  const seatSpacing = 0.85;
+  const frontOffset = 4.8;
+
+  const zDist = frontOffset + rowIndex * rowSpacing;
+  const xOffset = colDelta * seatSpacing;
+  const distanceMeters = Number(Math.hypot(zDist, xOffset).toFixed(1));
+
+  // Screen width scales with hall columns (approx 12m - 18m).
+  const screenWidth = Math.max(12, colsCount * 1.35);
+  const fovRad = 2 * Math.atan(screenWidth / (2 * zDist));
+  const fovDegrees = Math.round((fovRad * 180) / Math.PI);
+
+  const absOffset = Math.abs(xOffset);
+  const offsetMeters = Number(absOffset.toFixed(1));
+  const offsetLabel =
+    offsetMeters < 0.4
+      ? "Dead centre"
+      : `${offsetMeters} m ${xOffset < 0 ? "left" : "right"} of centre`;
+
+  const idealRow = (rowsCount - 1) * 0.62;
+  const rowPenalty = Math.abs(rowIndex - idealRow) * 7;
+  const colPenalty = absOffset * 5.5;
+  const seatScore = Math.max(48, Math.min(99, Math.round(99 - rowPenalty - colPenalty)));
+
+  let tierLabel: SeatTelemetry["tierLabel"] = "SWEET SPOT";
+  if (isVip) {
+    tierLabel = "VIP RECLINER";
+  } else if (rowIndex <= 1) {
+    tierLabel = "UP CLOSE";
+  } else if (absOffset > 3.2) {
+    tierLabel = "WIDE VIEW";
+  }
+
+  return {
+    distanceMeters,
+    fovDegrees,
+    offsetMeters,
+    offsetLabel,
+    seatScore,
+    tierLabel,
+  };
 }

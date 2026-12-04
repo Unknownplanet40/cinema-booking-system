@@ -1,15 +1,22 @@
-# MarqueeDesk: Cinema Ticketing Management System
+# CineView Cinema Ticketing System
 
-Full-stack Next.js (App Router, TypeScript) cinema ticketing and box-office operations dashboard backed by SQLite and Drizzle ORM, with SQL migrations and automatic seed support for both local development and Vercel demo deployments.
+Full-stack Next.js (App Router, TypeScript) cinema ticketing platform with Three.js 3D seat-view previews, multi-city/multi-branch showtimes, snack bar add-ons, promo coupons, scrypt session authentication, and SQLite + Drizzle ORM migrations.
 
 ## Features
 
-- **Box Office (`/`)**: Browse active films, filter by genre, screening date, or search query, and launch directly into seat selection.
-- **Interactive Seat Map (`/book/[showtimeId]`)**: Standard and VIP row pricing, keyboard-accessible seat grid, SQLite unique-constraint protection against double-booking, and printable digital ticket stubs with booking codes.
-- **Bookings & Check-In Desk (`/bookings`)**: Search reservations by booking code or guest name, check guests in, inspect ticket stubs, or cancel bookings to release seats immediately.
-- **Showtimes, Movies & Halls (`/schedule`, `/movies`, `/halls`)**: Manager and Admin operations with automatic 15-minute hall overlap validation and live auditorium grid previews.
-- **Admin Overview (`/admin`)**: Real-time SQLite revenue, occupancy by hall, role access matrix, and database reset controls.
-- **Interactive Demo (`/demo`)**: Evaluator route with live SQLite row counts, instant role switching (`Cashier`, `Manager`, `Admin`), and one-click database reset.
+- **Customer Storefront (`/`)**: Full-bleed hero showcase with trailer modal, category pills (`All Movies`, `Showing Today`, `Now Showing`, `Coming Soon / TBA`), and filters by city, cinema branch, genre, language, and title.
+- **5-Step Booking & 3D Auditorium Preview (`/movies/[id]`)**:
+  1. Choose cinema branch (`Metro Manila`, `Cebu`, `Davao`)
+  2. Choose auditorium format (`Classic`, `IMAX`, `Infinity Vision`, `Director's Cut`, `Lounge Recliners`, `4DX`)
+  3. Choose day & session time
+  4. Select seats on the 2D map or launch the interactive Three.js **View in 3D** auditorium (camera fly-in to eye-level, drag-to-look-around, live distance/FOV/seat-score telemetry, and trailer overlay)
+  5. Add snack bar items, apply promo coupons (`CINE20`, `WELCOME100`, `VIP15`), choose payment method, and receive a printable digital ticket stub.
+- **Real Auth & Role Portals**:
+  - `/login` and `/register`: scrypt password hashing with HMAC-signed HTTP-only session cookies.
+  - `/my-tickets`: customer reservation history, digital stubs, and >2h cancellation refund policy.
+  - `/staff`: Front Desk bookings lookup and guest check-in (`cashier`, `manager`, `admin`).
+  - `/admin`: multi-branch analytics, TMDB movie import, showtime scheduling with 15-min overlap guard, and promo coupon management (`manager`, `admin`).
+  - `/demo`: evaluator route with live database counts and one-click reset.
 
 ## Quickstart After Clone
 
@@ -19,23 +26,16 @@ npm run db:setup
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:3000`.
 
-`npm run db:setup` applies the SQL migrations in `drizzle/` to `data/cinema.db` and seeds initial halls, movies, showtimes, and sample bookings.
-
-## Available Scripts
-
-- `npm run dev`: Start the Next.js development server.
-- `npm run build`: Build the production bundle.
-- `npm run start`: Run the production server.
-- `npm run typecheck`: Run TypeScript type checking.
-- `npm run db:generate`: Generate a new Drizzle SQL migration from `src/db/schema.ts`.
-- `npm run db:migrate`: Apply pending SQL migrations in `drizzle/`.
-- `npm run db:seed`: Seed initial records if the database is empty.
-- `npm run db:setup`: Run migrations and seed the database.
-- `npm run db:reset`: Clear and re-seed the database.
+### Seeded Accounts (Password: `Marquee123!`)
+- Customer: `customer@cineview.local`
+- Cashier: `cashier@cineview.local`
+- Manager: `manager@cineview.local`
+- Admin: `admin@cineview.local`
 
 ## Vercel Deployment Notes
 
-- **Zero-config `/demo` mode**: When `VERCEL=1` and `DATABASE_URL` is unset, the app automatically initializes `/tmp/cinema-booking.db`, runs the SQL migrations in `drizzle/`, and seeds initial data on cold start. Note that `/tmp` storage on serverless functions is ephemeral across cold starts.
-- **Persistent remote database**: Set `DATABASE_URL` and `DATABASE_AUTH_TOKEN` (for LibSQL / Turso) in your environment variables, then run `npm run db:setup` to persist bookings across deployments. See `.env.example` for reference.
+- **Zero-config `/demo` mode**: When `VERCEL=1` and `DATABASE_URL` is unset, the app automatically initializes `/tmp/cineview-cinema.db`, runs `drizzle/` migrations, and seeds sample data on cold start.
+- **Persistent remote database**: Set `DATABASE_URL` and `DATABASE_AUTH_TOKEN` (LibSQL / Turso) and run `npm run db:setup`.
+- **TMDB import (optional)**: Set `TMDB_API_KEY` or `TMDB_ACCESS_TOKEN` in `.env.local` or Vercel environment variables to search and import live TMDB titles in `/admin`.

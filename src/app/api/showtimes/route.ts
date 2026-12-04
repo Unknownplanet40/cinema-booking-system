@@ -2,15 +2,15 @@ import { asc, count, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ensureDbReady } from "@/db";
-import { bookingSeats, halls, movies, showtimes } from "@/db/schema";
+import { bookingSeats, cinemas, cities, halls, movies, showtimes } from "@/db/schema";
 import { getRequestRole, hasPermission } from "@/lib/roles";
 
 const createShowtimeSchema = z.object({
   movieId: z.coerce.number().int().positive(),
   hallId: z.coerce.number().int().positive(),
   startsAt: z.string().trim().min(10, "Start date and time is required"),
-  basePriceCents: z.coerce.number().int().min(100).max(50000),
-  vipPriceCents: z.coerce.number().int().min(100).max(50000),
+  basePriceCents: z.coerce.number().int().min(1000).max(500000),
+  vipPriceCents: z.coerce.number().int().min(1000).max(500000),
 });
 
 export async function GET() {
@@ -29,16 +29,21 @@ export async function GET() {
         movieGenre: movies.genre,
         movieDurationMin: movies.durationMin,
         movieRating: movies.rating,
-        moviePosterTone: movies.posterTone,
         hallName: halls.name,
         hallScreenType: halls.screenType,
         hallRowsCount: halls.rowsCount,
         hallColsCount: halls.colsCount,
         hallVipRows: halls.vipRows,
+        cinemaId: cinemas.id,
+        cinemaName: cinemas.name,
+        cityId: cities.id,
+        cityName: cities.name,
       })
       .from(showtimes)
       .innerJoin(movies, eq(showtimes.movieId, movies.id))
       .innerJoin(halls, eq(showtimes.hallId, halls.id))
+      .innerJoin(cinemas, eq(halls.cinemaId, cinemas.id))
+      .innerJoin(cities, eq(cinemas.cityId, cities.id))
       .orderBy(asc(showtimes.startsAt));
 
     const bookedCounts = await db
@@ -74,11 +79,9 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const role = await getRequestRole();
+    if (!role) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     if (!hasPermission(role, "showtimes:write")) {
-      return NextResponse.json(
-        { error: "Manager or Admin role required to schedule showtimes." },
-        { status: 403 }
-      );
+      return NextResponse.json({ error: "Manager or Admin role required." }, { status: 403 });
     }
 
     const body = await request.json();
@@ -96,30 +99,18 @@ export async function POST(request: Request) {
     }
 
     const db = await ensureDbReady();
-    const [movie] = await db
-      .select()
-      .from(movies)
-      .where(eq(movies.id, parsed.data.movieId));
-    if (!movie) {
-      return NextResponse.json({ error: "Movie not found." }, { status: 404 });
-    }
+    const [movie] = await db.select().from(movies).where(eq(movies.id, parsed.data.movieId));
+    if (!movie) return NextResponse.json({ error: "Movie not found." }, { status: 404 });
 
-    const [hall] = await db
-      .select()
-      .from(halls)
-      .where(eq(halls.id, parsed.data.hallId));
-    if (!hall) {
-      return NextResponse.json({ error: "Hall not found." }, { status: 404 });
-    }
+    const [hall] = await db.select().from(halls).where(eq(halls.id, parsed.data.hallId));
+    if (!hall) return NextResponse.json({ error: "Hall not found." }, { status: 404 });
 
-    // Enforce a 15-minute hall turnover buffer between consecutive screenings.
     const bufferMs = 15 * 60 * 1000;
     const newStartMs = startDate.getTime();
     const newEndMs = newStartMs + movie.durationMin * 60 * 1000 + bufferMs;
 
     const existingInHall = await db
       .select({
-        id: showtimes.id,
         startsAt: showtimes.startsAt,
         status: showtimes.status,
         movieTitle: movies.title,
@@ -135,9 +126,7 @@ export async function POST(request: Request) {
       const exEndMs = exStartMs + existing.durationMin * 60 * 1000 + bufferMs;
       if (newStartMs < exEndMs && exStartMs < newEndMs) {
         return NextResponse.json(
-          {
-            error: `Hall conflict: overlaps with "${existing.movieTitle}" (15-min turnover buffer included).`,
-          },
+          { error: `Hall conflict: overlaps with "${existing.movieTitle}" (15-min buffer).` },
           { status: 409 }
         );
       }

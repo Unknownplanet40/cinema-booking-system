@@ -1,6 +1,6 @@
 {
-  "name": "marqueedesk-cinema-booking",
-  "version": "1.0.0",
+  "name": "cineview-cinema-booking",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -20,6 +20,7 @@
     "next": "^15.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "three": "^0.175.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {
@@ -27,6 +28,7 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.175.0",
     "drizzle-kit": "^0.31.4",
     "eslint": "^9.26.0",
     "eslint-config-next": "^15.5.0",

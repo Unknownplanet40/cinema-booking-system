@@ -1,28 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { AnimatedCounter } from "@/components/AnimatedCounter";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 import { ModalDialog } from "@/components/ModalDialog";
-import { useRole } from "@/components/RoleProvider";
-import { RefreshIcon } from "@/components/icons";
-import { formatCurrency } from "@/lib/seats";
+import { RoleGuard } from "@/components/RoleGuard";
+import { formatCurrency, formatShowtimeDate, formatShowtimeTime } from "@/lib/seats";
 
-type OverviewResponse = {
+type TabId = "overview" | "movies" | "showtimes" | "locations" | "coupons";
+
+const SCREEN_TYPES = [
+  "Classic",
+  "IMAX",
+  "Infinity Vision",
+  "Director's Cut",
+  "Lounge Recliners",
+  "4DX",
+] as const;
+
+const DEFAULT_TIME_SLOTS = ["10:30", "13:00", "16:00", "19:00", "21:30"];
+
+type OverviewData = {
   metrics: {
-    activeMoviesCount: number;
-    totalMoviesCount: number;
+    citiesCount: number;
+    cinemasCount: number;
     hallsCount: number;
+    activeMoviesCount: number;
     scheduledShowtimesCount: number;
     activeBookingsCount: number;
     checkedInCount: number;
     totalSeatsSold: number;
-    totalCapacity: number;
     occupancyPercent: number;
     grossRevenueCents: number;
   };
   hallBreakdown: {
     hallId: number;
     hallName: string;
+    cinemaName: string;
     screenType: string;
     showtimeCount: number;
     seatsSold: number;
@@ -31,263 +44,1865 @@ type OverviewResponse = {
   }[];
 };
 
-const ROLE_MATRIX = [
-  { capability: "Browse Box Office & Seat Map", cashier: "Yes", manager: "Yes", admin: "Yes" },
-  { capability: "Issue Tickets & Check In Guests", cashier: "Yes", manager: "Yes", admin: "Yes" },
-  { capability: "Cancel Bookings & Release Seats", cashier: "No", manager: "Yes", admin: "Yes" },
-  { capability: "Manage Movies, Halls & Showtimes", cashier: "No", manager: "Yes", admin: "Yes" },
-  { capability: "Access Admin Reset & Operations", cashier: "No", manager: "No", admin: "Yes" },
-];
+type MovieRow = {
+  id: number;
+  title: string;
+  genre: string;
+  language: string;
+  durationMin: number;
+  rating: "G" | "PG" | "PG-13" | "R";
+  status: "now_showing" | "coming_soon" | "archived";
+  releaseDate: string;
+};
 
-export default function AdminOperationsPage() {
-  const { role, setRole, roleFetch } = useRole();
-  const isAdmin = role === "admin";
+type ShowtimeRow = {
+  id: number;
+  movieTitle: string;
+  cinemaName: string;
+  hallName: string;
+  hallScreenType: string;
+  startsAt: string;
+  basePriceCents: number;
+  bookedSeats: number;
+  totalSeats: number;
+  status: string;
+};
 
-  const [data, setData] = useState<OverviewResponse | null>(null);
+type CityRow = { id: number; name: string };
+type CinemaRow = { id: number; cityId: number; name: string; address: string };
+type HallRow = {
+  id: number;
+  cinemaId: number;
+  name: string;
+  cinemaName: string;
+  cityName: string;
+  screenType: string;
+  rowsCount: number;
+  colsCount: number;
+  vipRows: string;
+};
+
+type CouponRow = {
+  id: number;
+  code: string;
+  discountType: string;
+  discountValue: number;
+  minSpendCents: number;
+  active: boolean;
+};
+
+type TmdbItem = {
+  tmdbId: number;
+  title: string;
+  releaseDate: string;
+  overview: string;
+  posterUrl: string | null;
+};
+
+type TmdbDraftMovie = {
+  tmdbId: number;
+  title: string;
+  genre: string;
+  language: string;
+  durationMin: number;
+  rating: "G" | "PG" | "PG-13" | "R";
+  director: string;
+  synopsis: string;
+  posterUrl: string;
+  backdropUrl: string;
+  trailerKey: string;
+  releaseDate: string;
+  status: "now_showing" | "coming_soon";
+};
+
+function todayIso(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatTime12h(hhmm: string): string {
+  const [hStr, mStr] = hhmm.split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const period = h >= 12 ? "PM" : "AM";
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${String(m).padStart(2, "0")} ${period}`;
+}
+
+export default function AdminPortalPage() {
+  return (
+    <RoleGuard minRole="manager">
+      <AdminPortalContent />
+    </RoleGuard>
+  );
+}
+
+function AdminPortalContent() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const [tab, setTab] = useState<TabId>("overview");
+
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [movies, setMovies] = useState<MovieRow[]>([]);
+  const [showtimes, setShowtimes] = useState<ShowtimeRow[]>([]);
+  const [cities, setCities] = useState<CityRow[]>([]);
+  const [cinemas, setCinemas] = useState<CinemaRow[]>([]);
+  const [halls, setHalls] = useState<HallRow[]>([]);
+  const [coupons, setCoupons] = useState<CouponRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [resetDialogOpen, setResetDialogOpen] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async () => {
+  // TMDB 2-Step Import Wizard state
+  const [tmdbOpen, setTmdbOpen] = useState(false);
+  const [tmdbStep, setTmdbStep] = useState<"search" | "configure">("search");
+  const [tmdbQuery, setTmdbQuery] = useState("");
+  const [tmdbConfigured, setTmdbConfigured] = useState<boolean | null>(null);
+  const [tmdbResults, setTmdbResults] = useState<TmdbItem[]>([]);
+  const [tmdbLoading, setTmdbLoading] = useState(false);
+  const [fetchingTmdbId, setFetchingTmdbId] = useState<number | null>(null);
+  const [tmdbDraft, setTmdbDraft] = useState<TmdbDraftMovie | null>(null);
+  const [tmdbError, setTmdbError] = useState<string | null>(null);
+  const [tmdbSaving, setTmdbSaving] = useState(false);
+
+  // Shared Bulk Schedule Run state (used in TMDB Step 2 & Movie "Schedule Run")
+  const [runOpen, setRunOpen] = useState(false);
+  const [runMovie, setRunMovie] = useState<MovieRow | null>(null);
+  const [runHallIds, setRunHallIds] = useState<number[]>([]);
+  const [runStartDate, setRunStartDate] = useState(() => todayIso());
+  const [runEndDate, setRunEndDate] = useState(() => addDaysIso(3));
+  const [runTimes, setRunTimes] = useState<string[]>(["13:00", "16:00", "19:00"]);
+  const [customTimeInput, setCustomTimeInput] = useState("20:30");
+  const [runBasePhp, setRunBasePhp] = useState("420");
+  const [runVipPhp, setRunVipPhp] = useState("560");
+  const [runMarkNowShowing, setRunMarkNowShowing] = useState(true);
+  const [runSaving, setRunSaving] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+
+  // Single Showtime Modal state
+  const [stOpen, setStOpen] = useState(false);
+  const [stMovieId, setStMovieId] = useState("");
+  const [stHallId, setStHallId] = useState("");
+  const [stStartsAt, setStStartsAt] = useState(() => `${addDaysIso(1)}T18:30`);
+  const [stBasePhp, setStBasePhp] = useState("420");
+  const [stVipPhp, setStVipPhp] = useState("550");
+  const [stError, setStError] = useState<string | null>(null);
+
+  // City / Cinema / Hall Modals state
+  const [cityOpen, setCityOpen] = useState(false);
+  const [cityName, setCityName] = useState("");
+  const [locError, setLocError] = useState<string | null>(null);
+
+  const [cinemaOpen, setCinemaOpen] = useState(false);
+  const [cinemaCityId, setCinemaCityId] = useState("");
+  const [cinemaName, setCinemaName] = useState("");
+  const [cinemaAddress, setCinemaAddress] = useState("");
+
+  const [hallOpen, setHallOpen] = useState(false);
+  const [hallCinemaId, setHallCinemaId] = useState("");
+  const [hallName, setHallName] = useState("");
+  const [hallScreenType, setHallScreenType] =
+    useState<(typeof SCREEN_TYPES)[number]>("IMAX");
+  const [hallRows, setHallRows] = useState("7");
+  const [hallCols, setHallCols] = useState("10");
+  const [hallVipRows, setHallVipRows] = useState("F,G");
+
+  // Coupon Modal state
+  const [cpOpen, setCpOpen] = useState(false);
+  const [cpCode, setCpCode] = useState("");
+  const [cpType, setCpType] = useState<"percent" | "fixed">("percent");
+  const [cpVal, setCpVal] = useState("15");
+  const [cpMinPhp, setCpMinPhp] = useState("400");
+
+  const loadAll = useCallback(async () => {
     setLoading(true);
-    setError(null);
     try {
-      const res = await fetch("/api/overview", { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to load admin overview.");
-      setData(json);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load overview.");
+      const [oRes, mRes, sRes, hRes, lRes, cRes] = await Promise.all([
+        fetch("/api/overview", { cache: "no-store" }),
+        fetch("/api/movies", { cache: "no-store" }),
+        fetch("/api/showtimes", { cache: "no-store" }),
+        fetch("/api/halls", { cache: "no-store" }),
+        fetch("/api/locations", { cache: "no-store" }),
+        fetch("/api/coupons", { cache: "no-store" }),
+      ]);
+      const [oData, mData, sData, hData, lData, cData] = await Promise.all([
+        oRes.json(),
+        mRes.json(),
+        sRes.json(),
+        hRes.json(),
+        lRes.json(),
+        cRes.json(),
+      ]);
+      setOverview(oData);
+      const mList: MovieRow[] = mData.movies ?? [];
+      const hList: HallRow[] = hData.halls ?? [];
+      const cityList: CityRow[] = lData.cities ?? [];
+      const cinemaList: CinemaRow[] = lData.cinemas ?? [];
+      setMovies(mList);
+      setShowtimes(sData.showtimes ?? []);
+      setHalls(hList);
+      setCities(cityList);
+      setCinemas(cinemaList);
+      setCoupons(cData.coupons ?? []);
+      if (!stMovieId && mList[0]) setStMovieId(String(mList[0].id));
+      if (!stHallId && hList[0]) setStHallId(String(hList[0].id));
+      if (!cinemaCityId && cityList[0]) setCinemaCityId(String(cityList[0].id));
+      if (!hallCinemaId && cinemaList[0]) setHallCinemaId(String(cinemaList[0].id));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [stHallId, stMovieId, cinemaCityId, hallCinemaId]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
+    void loadAll();
+  }, [loadAll]);
 
-  async function handleReset() {
-    setResetting(true);
-    setStatusBanner(null);
+  const hallsByCinema = useMemo(() => {
+    const groups = new Map<string, HallRow[]>();
+    for (const h of halls) {
+      const key = `${h.cinemaName} (${h.cityName})`;
+      const list = groups.get(key) ?? [];
+      list.push(h);
+      groups.set(key, list);
+    }
+    return Array.from(groups.entries());
+  }, [halls]);
+
+  function toggleRunHall(hallId: number) {
+    setRunHallIds((prev) =>
+      prev.includes(hallId) ? prev.filter((id) => id !== hallId) : [...prev, hallId]
+    );
+  }
+
+  function toggleRunTime(timeStr: string) {
+    setRunTimes((prev) =>
+      prev.includes(timeStr)
+        ? prev.filter((t) => t !== timeStr)
+        : [...prev, timeStr].sort()
+    );
+  }
+
+  function addCustomTime() {
+    if (!/^\d{2}:\d{2}$/.test(customTimeInput)) return;
+    if (!runTimes.includes(customTimeInput)) {
+      setRunTimes((prev) => [...prev, customTimeInput].sort());
+    }
+  }
+
+  async function searchTmdb(q: string) {
+    setTmdbLoading(true);
+    setTmdbError(null);
     try {
-      const res = await roleFetch("/api/demo/reset", { method: "POST" });
-      const json = await res.json();
-      if (!res.ok) {
-        setStatusBanner(json.error ?? "Reset failed.");
+      const res = await fetch(`/api/tmdb/search?q=${encodeURIComponent(q)}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      setTmdbConfigured(Boolean(data.configured));
+      setTmdbResults(data.results ?? []);
+    } finally {
+      setTmdbLoading(false);
+    }
+  }
+
+  async function selectTmdbMovieForConfig(tmdbId: number) {
+    setFetchingTmdbId(tmdbId);
+    setTmdbError(null);
+    try {
+      const dRes = await fetch(`/api/tmdb/movie/${tmdbId}`, { cache: "no-store" });
+      const dJson = await dRes.json();
+      if (!dRes.ok || !dJson.movie) {
+        setTmdbError(dJson.error ?? "Failed to load movie details from TMDB.");
         return;
       }
-      setResetDialogOpen(false);
-      setStatusBanner("Database restored to initial seeded catalog, showtimes, and bookings.");
-      await loadOverview();
-    } catch {
-      setStatusBanner("Network error while resetting database.");
+      const m = dJson.movie;
+      const release = m.releaseDate || todayIso();
+      const isFutureRelease = release > todayIso();
+
+      setTmdbDraft({
+        tmdbId: m.tmdbId,
+        title: m.title,
+        genre: m.genre || "Action",
+        language: m.language || "English",
+        durationMin: Number(m.durationMin) || 120,
+        rating: (m.rating as TmdbDraftMovie["rating"]) || "PG-13",
+        director: m.director || "TBA",
+        synopsis: m.synopsis || "Synopsis coming soon.",
+        posterUrl: m.posterUrl || "",
+        backdropUrl: m.backdropUrl || "",
+        trailerKey: m.trailerKey || "",
+        releaseDate: release,
+        status: isFutureRelease ? "coming_soon" : "now_showing",
+      });
+      setRunHallIds([]);
+      setRunStartDate(isFutureRelease ? release : todayIso());
+      setRunEndDate(isFutureRelease ? release : addDaysIso(3));
+      setRunTimes(["13:00", "16:00", "19:00"]);
+      setRunBasePhp("420");
+      setRunVipPhp("560");
+      setTmdbStep("configure");
     } finally {
-      setResetting(false);
+      setFetchingTmdbId(null);
+    }
+  }
+
+  async function submitConfiguredTmdbImport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tmdbDraft) return;
+    setTmdbSaving(true);
+    setTmdbError(null);
+    try {
+      const hasSchedule = runHallIds.length > 0 && runTimes.length > 0;
+      const finalStatus = hasSchedule ? "now_showing" : tmdbDraft.status;
+
+      const cRes = await fetch("/api/movies", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: tmdbDraft.title,
+          genre: tmdbDraft.genre,
+          language: tmdbDraft.language,
+          durationMin: tmdbDraft.durationMin,
+          rating: tmdbDraft.rating,
+          director: tmdbDraft.director,
+          synopsis: tmdbDraft.synopsis,
+          posterUrl: tmdbDraft.posterUrl,
+          backdropUrl: tmdbDraft.backdropUrl,
+          trailerKey: tmdbDraft.trailerKey,
+          tmdbId: tmdbDraft.tmdbId,
+          releaseDate: tmdbDraft.releaseDate,
+          posterTone: "amber",
+          status: finalStatus,
+        }),
+      });
+      const cJson = await cRes.json();
+      if (!cRes.ok || !cJson.movie) {
+        setTmdbError(cJson.error ?? "Failed to save movie.");
+        return;
+      }
+
+      let scheduleNote = "";
+      if (hasSchedule) {
+        const bRes = await fetch("/api/showtimes/bulk", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            movieId: cJson.movie.id,
+            hallIds: runHallIds,
+            startDate: runStartDate,
+            endDate: runEndDate,
+            times: runTimes,
+            basePriceCents: Math.round(Number(runBasePhp) * 100),
+            vipPriceCents: Math.round(Number(runVipPhp) * 100),
+          }),
+        });
+        const bJson = await bRes.json();
+        if (!bRes.ok) {
+          setTmdbError(
+            `Movie imported, but showtimes failed: ${bJson.error ?? "Unknown error"}`
+          );
+          await loadAll();
+          return;
+        }
+        scheduleNote = ` Scheduled ${bJson.createdCount} showtime(s)${
+          bJson.skippedCount > 0 ? ` (${bJson.skippedCount} overlapping skipped)` : ""
+        }.`;
+      }
+
+      setTmdbOpen(false);
+      setTmdbDraft(null);
+      setTmdbStep("search");
+      setBanner(
+        `Imported "${tmdbDraft.title}" as ${
+          finalStatus === "coming_soon" ? "TBA / Coming Soon" : "Now Showing"
+        }.${scheduleNote}`
+      );
+      await loadAll();
+    } finally {
+      setTmdbSaving(false);
+    }
+  }
+
+  async function updateMovieStatus(
+    movieId: number,
+    nextStatus: MovieRow["status"]
+  ) {
+    setErrorBanner(null);
+    const res = await fetch(`/api/movies/${movieId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      setErrorBanner(data.error ?? "Failed to update movie status.");
+      return;
+    }
+    setBanner("Updated movie release status.");
+    await loadAll();
+  }
+
+  function openScheduleRunForMovie(movie: MovieRow) {
+    setRunMovie(movie);
+    setRunError(null);
+    setRunHallIds(halls[0] ? [halls[0].id] : []);
+    setRunStartDate(todayIso());
+    setRunEndDate(addDaysIso(3));
+    setRunTimes(["13:00", "16:00", "19:00"]);
+    setRunBasePhp("420");
+    setRunVipPhp("560");
+    setRunMarkNowShowing(true);
+    setRunOpen(true);
+  }
+
+  async function submitScheduleRun(e: React.FormEvent) {
+    e.preventDefault();
+    if (!runMovie) return;
+    setRunSaving(true);
+    setRunError(null);
+    try {
+      const bRes = await fetch("/api/showtimes/bulk", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          movieId: runMovie.id,
+          hallIds: runHallIds,
+          startDate: runStartDate,
+          endDate: runEndDate,
+          times: runTimes,
+          basePriceCents: Math.round(Number(runBasePhp) * 100),
+          vipPriceCents: Math.round(Number(runVipPhp) * 100),
+        }),
+      });
+      const bJson = await bRes.json();
+      if (!bRes.ok) {
+        setRunError(bJson.error ?? "Failed to schedule screening run.");
+        return;
+      }
+      if (runMarkNowShowing && runMovie.status !== "now_showing") {
+        await fetch(`/api/movies/${runMovie.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "now_showing" }),
+        });
+      }
+      setRunOpen(false);
+      setBanner(
+        `Scheduled ${bJson.createdCount} showtime(s) for "${runMovie.title}"${
+          bJson.skippedCount > 0 ? ` (${bJson.skippedCount} overlapping skipped)` : ""
+        }.`
+      );
+      await loadAll();
+    } finally {
+      setRunSaving(false);
+    }
+  }
+
+  async function createShowtime(e: React.FormEvent) {
+    e.preventDefault();
+    setStError(null);
+    const res = await fetch("/api/showtimes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        movieId: Number(stMovieId),
+        hallId: Number(stHallId),
+        startsAt: stStartsAt.length === 16 ? `${stStartsAt}:00` : stStartsAt,
+        basePriceCents: Math.round(Number(stBasePhp) * 100),
+        vipPriceCents: Math.round(Number(stVipPhp) * 100),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStError(data.error ?? "Failed to schedule showtime.");
+      return;
+    }
+    setStOpen(false);
+    setBanner("Showtime scheduled.");
+    await loadAll();
+  }
+
+  async function createCity(e: React.FormEvent) {
+    e.preventDefault();
+    setLocError(null);
+    const res = await fetch("/api/locations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "city", name: cityName }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setLocError(data.error ?? "Failed to add city.");
+      return;
+    }
+    setCityOpen(false);
+    setCityName("");
+    setBanner(`Added city "${data.city.name}".`);
+    await loadAll();
+  }
+
+  async function createCinema(e: React.FormEvent) {
+    e.preventDefault();
+    setLocError(null);
+    const res = await fetch("/api/locations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "cinema",
+        cityId: Number(cinemaCityId),
+        name: cinemaName,
+        address: cinemaAddress,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setLocError(data.error ?? "Failed to add cinema.");
+      return;
+    }
+    setCinemaOpen(false);
+    setCinemaName("");
+    setCinemaAddress("");
+    setBanner(`Added cinema "${data.cinema.name}".`);
+    await loadAll();
+  }
+
+  async function createHall(e: React.FormEvent) {
+    e.preventDefault();
+    setLocError(null);
+    const res = await fetch("/api/halls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cinemaId: Number(hallCinemaId),
+        name: hallName,
+        screenType: hallScreenType,
+        rowsCount: Number(hallRows),
+        colsCount: Number(hallCols),
+        vipRows: hallVipRows,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setLocError(data.error ?? "Failed to add hall.");
+      return;
+    }
+    setHallOpen(false);
+    setHallName("");
+    setBanner(`Added hall "${data.hall.name}" (${data.hall.screenType}).`);
+    await loadAll();
+  }
+
+  async function createCoupon(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/coupons", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: cpCode,
+        discountType: cpType,
+        discountValue:
+          cpType === "percent" ? Number(cpVal) : Math.round(Number(cpVal) * 100),
+        minSpendCents: Math.round(Number(cpMinPhp) * 100),
+      }),
+    });
+    if (res.ok) {
+      setCpOpen(false);
+      setCpCode("");
+      setBanner("Promo coupon created.");
+      await loadAll();
+    }
+  }
+
+  async function resetDb() {
+    const res = await fetch("/api/demo/reset", { method: "POST" });
+    if (res.ok) {
+      setBanner("Database reset to clean initial seed.");
+      await loadAll();
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-4">
         <div>
           <p className="font-mono-code text-xs uppercase tracking-wider text-[var(--accent)]">
-            System Control
+            Cinema Operations Portal
           </p>
-          <h1 className="font-display mt-1 text-2xl font-bold sm:text-3xl">
-            Admin Operations
+          <h1 className="font-display mt-1 text-3xl font-bold">
+            Admin &amp; Scheduling
           </h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            Live box-office totals computed from SQLite alongside role access rules.
+            Manage cinemas, screen formats (IMAX, Infinity Vision, 4DX), TMDB imports, and multi-day runs.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={!isAdmin}
-          onClick={() => setResetDialogOpen(true)}
-          className="inline-flex min-h-[44px] items-center rounded-md border border-[var(--danger)] px-4 text-sm font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)] disabled:opacity-45"
-        >
-          Reset Demo Data
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => void resetDb()}
+            className="min-h-[44px] rounded-md border border-[var(--danger)] px-4 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-tint)]"
+          >
+            Reset Demo Database
+          </button>
+        )}
       </div>
 
-      {!isAdmin && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--accent)] bg-[var(--accent-tint)] p-4 text-sm">
-          <p>
-            Active role is <span className="font-mono-code font-semibold uppercase">{role}</span>. Database reset controls require Admin permissions.
-          </p>
-          <button
-            type="button"
-            onClick={() => setRole("admin")}
-            className="min-h-[44px] rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-text)]"
-          >
-            Switch to Admin
-          </button>
+      {banner && (
+        <div
+          role="status"
+          className="rounded-md border border-[var(--success)] bg-[var(--success-tint)] p-3 text-sm text-[var(--success)]"
+        >
+          {banner}
         </div>
       )}
 
-      {statusBanner && (
-        <div role="status" className="rounded-md border border-[var(--success)] bg-[var(--success-tint)] p-3 text-sm font-medium text-[var(--success)]">
-          {statusBanner}
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--danger)] bg-[var(--danger-tint)] p-3 text-sm text-[var(--danger)]"
+        >
+          {errorBanner}
         </div>
       )}
+
+      {/* Navigation Tabs */}
+      <div role="tablist" aria-label="Admin sections" className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: "overview", label: "Overview" },
+            { id: "movies", label: "Movies & TMDB" },
+            { id: "showtimes", label: "Showtimes" },
+            { id: "locations", label: "Cinemas & Halls" },
+            { id: "coupons", label: "Promo Coupons" },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            type="button"
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={`min-h-[44px] rounded-md border px-4 text-xs font-semibold ${
+              tab === t.id
+                ? "border-[var(--primary)] bg-[var(--primary)] text-white"
+                : "border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
 
       {loading ? (
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-8 text-center">
-          <p className="text-sm font-medium">Computing SQLite aggregates...</p>
-        </div>
-      ) : error || !data ? (
-        <div role="alert" className="rounded-lg border border-[var(--danger)] bg-[var(--danger-tint)] p-6">
-          <p className="font-semibold text-[var(--danger)]">{error ?? "Unable to load metrics."}</p>
-          <button
-            type="button"
-            onClick={() => void loadOverview()}
-            className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-semibold"
-          >
-            <RefreshIcon className="h-4 w-4" />
-            Retry
-          </button>
-        </div>
+        <p className="py-8 text-center text-sm text-[var(--text-muted)]">
+          Loading operations data...
+        </p>
       ) : (
         <>
-          <section aria-label="Box office summary metrics" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-              <p className="text-xs text-[var(--text-muted)]">Gross Ticket Revenue</p>
-              <p className="font-mono-code mt-1 text-2xl font-bold text-[var(--accent)]">
-                <AnimatedCounter value={data.metrics.grossRevenueCents} format={formatCurrency} />
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">Confirmed &amp; checked-in orders</p>
-            </div>
+          {tab === "overview" && overview && (
+            <div className="space-y-6">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="text-xs text-[var(--text-muted)]">Gross Revenue</p>
+                  <p className="font-mono-code mt-1 text-2xl font-bold text-[var(--accent)]">
+                    {formatCurrency(overview.metrics.grossRevenueCents)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="text-xs text-[var(--text-muted)]">Seats Sold</p>
+                  <p className="font-mono-code mt-1 text-2xl font-bold">
+                    {overview.metrics.totalSeatsSold}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="text-xs text-[var(--text-muted)]">Active Branches</p>
+                  <p className="font-mono-code mt-1 text-2xl font-bold">
+                    {overview.metrics.cinemasCount} ({overview.metrics.citiesCount} cities)
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <p className="text-xs text-[var(--text-muted)]">Capacity Fill</p>
+                  <p className="font-mono-code mt-1 text-2xl font-bold">
+                    {overview.metrics.occupancyPercent}%
+                  </p>
+                </div>
+              </div>
 
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-              <p className="text-xs text-[var(--text-muted)]">Seats Sold</p>
-              <p className="font-mono-code mt-1 text-2xl font-bold text-[var(--text)]">
-                <AnimatedCounter value={data.metrics.totalSeatsSold} />
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Across {data.metrics.activeBookingsCount} active bookings
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-              <p className="text-xs text-[var(--text-muted)]">Checked-In Guests</p>
-              <p className="font-mono-code mt-1 text-2xl font-bold text-[var(--success)]">
-                <AnimatedCounter value={data.metrics.checkedInCount} />
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">Scanned at gate</p>
-            </div>
-
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
-              <p className="text-xs text-[var(--text-muted)]">Scheduled Capacity Fill</p>
-              <p className="font-mono-code mt-1 text-2xl font-bold text-[var(--text)]">
-                <AnimatedCounter value={data.metrics.occupancyPercent} format={(n) => `${n}%`} />
-              </p>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                {data.metrics.totalCapacity} total seats scheduled
-              </p>
-            </div>
-          </section>
-
-          <section aria-label="Hall capacity breakdown" className="space-y-3">
-            <h2 className="font-display text-lg font-bold">Occupancy by Auditorium Hall</h2>
-            <div tabIndex={0} role="region" aria-label="Hall occupancy breakdown table" className="table-wrapper">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Hall</th>
-                    <th>Screen Format</th>
-                    <th>Scheduled Shows</th>
-                    <th>Seats Sold / Capacity</th>
-                    <th>Fill Rate</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.hallBreakdown.map((h) => (
-                    <tr key={h.hallId}>
-                      <th scope="row" data-label="Hall" className="font-semibold text-[var(--text)]">
-                        {h.hallName}
-                      </th>
-                      <td data-label="Screen Format" className="font-mono-code">
-                        {h.screenType}
-                      </td>
-                      <td data-label="Scheduled Shows" className="font-mono-code">
-                        {h.showtimeCount}
-                      </td>
-                      <td data-label="Seats Sold" className="font-mono-code">
-                        {h.seatsSold} / {h.totalCapacity}
-                      </td>
-                      <td data-label="Fill Rate" className="font-mono-code font-semibold text-[var(--accent)]">
-                        {h.fillPercent}%
-                      </td>
+              <div tabIndex={0} role="region" aria-label="Hall occupancy breakdown" className="table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Cinema Branch</th>
+                      <th>Hall</th>
+                      <th>Format</th>
+                      <th>Shows</th>
+                      <th>Sold / Cap</th>
+                      <th>Fill</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {overview.hallBreakdown.map((h) => (
+                      <tr key={h.hallId}>
+                        <th scope="row" data-label="Branch">{h.cinemaName}</th>
+                        <td data-label="Hall">{h.hallName}</td>
+                        <td data-label="Format" className="font-mono-code">{h.screenType}</td>
+                        <td data-label="Shows" className="font-mono-code">{h.showtimeCount}</td>
+                        <td data-label="Sold" className="font-mono-code">
+                          {h.seatsSold} / {h.totalCapacity}
+                        </td>
+                        <td data-label="Fill" className="font-mono-code font-semibold text-[var(--accent)]">
+                          {h.fillPercent}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </section>
+          )}
 
-          <section aria-label="Role permission matrix" className="space-y-3">
-            <h2 className="font-display text-lg font-bold">Role Access Matrix</h2>
-            <div tabIndex={0} role="region" aria-label="Role permission matrix table" className="table-wrapper">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Operation</th>
-                    <th>Cashier</th>
-                    <th>Manager</th>
-                    <th>Admin</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ROLE_MATRIX.map((row) => (
-                    <tr key={row.capability}>
-                      <th scope="row" data-label="Operation" className="font-medium text-[var(--text)]">
-                        {row.capability}
-                      </th>
-                      <td data-label="Cashier" className="font-mono-code">{row.cashier}</td>
-                      <td data-label="Manager" className="font-mono-code">{row.manager}</td>
-                      <td data-label="Admin" className="font-mono-code">{row.admin}</td>
+          {tab === "movies" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[var(--text-muted)]">
+                  Set release status (Now Showing / TBA) or schedule a multi-cinema screening run.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTmdbStep("search");
+                    setTmdbDraft(null);
+                    setTmdbError(null);
+                    setTmdbOpen(true);
+                    void searchTmdb(tmdbQuery);
+                  }}
+                  className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
+                >
+                  Import from TMDB
+                </button>
+              </div>
+              <div tabIndex={0} role="region" aria-label="Movies catalog" className="table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Title</th>
+                      <th>Genre</th>
+                      <th>Release</th>
+                      <th>Runtime</th>
+                      <th>Status</th>
+                      <th>Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {movies.map((m) => (
+                      <tr key={m.id}>
+                        <th scope="row" data-label="Title">{m.title}</th>
+                        <td data-label="Genre">{m.genre}</td>
+                        <td data-label="Release" className="font-mono-code">{m.releaseDate}</td>
+                        <td data-label="Runtime" className="font-mono-code">{m.durationMin}m</td>
+                        <td data-label="Status">
+                          <select
+                            aria-label={`Status for ${m.title}`}
+                            value={m.status}
+                            onChange={(e) =>
+                              void updateMovieStatus(
+                                m.id,
+                                e.target.value as MovieRow["status"]
+                              )
+                            }
+                            className="min-h-[38px] rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs font-semibold"
+                          >
+                            <option value="now_showing">Now Showing</option>
+                            <option value="coming_soon">TBA (Coming Soon)</option>
+                            <option value="archived">Archived</option>
+                          </select>
+                        </td>
+                        <td data-label="Actions">
+                          <button
+                            type="button"
+                            onClick={() => openScheduleRunForMovie(m)}
+                            className="min-h-[38px] rounded border border-[var(--primary)] bg-[var(--primary-tint)] px-3 text-xs font-semibold text-[var(--text)] hover:bg-[var(--primary)] hover:text-white"
+                          >
+                            Schedule Run
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </section>
+          )}
+
+          {tab === "showtimes" && (
+            <div className="space-y-4">
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStError(null);
+                    setStOpen(true);
+                  }}
+                  className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
+                >
+                  Add Single Showtime
+                </button>
+              </div>
+              <div tabIndex={0} role="region" aria-label="Showtimes list" className="table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Film</th>
+                      <th>Branch &amp; Hall</th>
+                      <th>Format</th>
+                      <th>Starts At</th>
+                      <th>Price</th>
+                      <th>Booked</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {showtimes.map((s) => (
+                      <tr key={s.id}>
+                        <th scope="row" data-label="Film">{s.movieTitle}</th>
+                        <td data-label="Hall">
+                          {s.cinemaName} | {s.hallName}
+                        </td>
+                        <td data-label="Format" className="font-mono-code">
+                          {s.hallScreenType}
+                        </td>
+                        <td data-label="Starts" className="font-mono-code">
+                          {formatShowtimeDate(s.startsAt)} {formatShowtimeTime(s.startsAt)}
+                        </td>
+                        <td data-label="Price" className="font-mono-code">
+                          {formatCurrency(s.basePriceCents)}
+                        </td>
+                        <td data-label="Booked" className="font-mono-code">
+                          {s.bookedSeats}/{s.totalSeats}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {tab === "locations" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[var(--text-muted)]">
+                  Add cities, cinema branches, and auditorium halls with screen formats (IMAX, Infinity Vision, 4DX, etc.).
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocError(null);
+                      setCityOpen(true);
+                    }}
+                    className="min-h-[44px] rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold"
+                  >
+                    + Add City
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocError(null);
+                      setCinemaOpen(true);
+                    }}
+                    className="min-h-[44px] rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs font-semibold"
+                  >
+                    + Add Cinema
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocError(null);
+                      setHallOpen(true);
+                    }}
+                    className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
+                  >
+                    + Add Hall / Format
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                {cinemas.map((cinema) => {
+                  const cityName =
+                    cities.find((c) => c.id === cinema.cityId)?.name ?? "Unknown City";
+                  const cinemaHalls = halls.filter((h) => h.cinemaId === cinema.id);
+                  return (
+                    <div
+                      key={cinema.id}
+                      className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2 border-b border-[var(--border)] pb-3">
+                        <div>
+                          <span className="font-mono-code text-[11px] uppercase text-[var(--accent)]">
+                            {cityName}
+                          </span>
+                          <h2 className="font-display text-lg font-bold">{cinema.name}</h2>
+                          <p className="text-xs text-[var(--text-muted)]">{cinema.address}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocError(null);
+                            setHallCinemaId(String(cinema.id));
+                            setHallOpen(true);
+                          }}
+                          className="min-h-[36px] shrink-0 rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 text-xs font-semibold"
+                        >
+                          + Hall
+                        </button>
+                      </div>
+
+                      {cinemaHalls.length === 0 ? (
+                        <p className="text-xs text-[var(--text-muted)]">
+                          No halls configured yet.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {cinemaHalls.map((h) => (
+                            <li
+                              key={h.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-2 text-xs"
+                            >
+                              <div>
+                                <span className="font-semibold">{h.name}</span>{" "}
+                                <span className="font-mono-code ml-1 rounded bg-[var(--primary-tint)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text)]">
+                                  {h.screenType}
+                                </span>
+                              </div>
+                              <span className="font-mono-code text-[var(--text-muted)]">
+                                {h.rowsCount}x{h.colsCount} ({h.rowsCount * h.colsCount} seats)
+                                {h.vipRows ? ` | VIP: ${h.vipRows}` : ""}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === "coupons" && (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setCpOpen(true)}
+                  className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-xs font-semibold text-white"
+                >
+                  Create Coupon
+                </button>
+              </div>
+              <div tabIndex={0} role="region" aria-label="Promo coupons" className="table-wrapper">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Type</th>
+                      <th>Discount</th>
+                      <th>Min Spend</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {coupons.map((c) => (
+                      <tr key={c.id}>
+                        <th scope="row" data-label="Code" className="font-mono-code font-bold text-[var(--accent)]">
+                          {c.code}
+                        </th>
+                        <td data-label="Type" className="uppercase">{c.discountType}</td>
+                        <td data-label="Discount" className="font-mono-code">
+                          {c.discountType === "percent"
+                            ? `${c.discountValue}%`
+                            : formatCurrency(c.discountValue)}
+                        </td>
+                        <td data-label="Min Spend" className="font-mono-code">
+                          {formatCurrency(c.minSpendCents)}
+                        </td>
+                        <td data-label="Status" className="font-mono-code">
+                          {c.active ? "ACTIVE" : "INACTIVE"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </>
       )}
 
+      {/* Two-Step TMDB Import Modal */}
       <ModalDialog
-        open={resetDialogOpen}
-        onClose={() => setResetDialogOpen(false)}
-        title="Reset Demo Database?"
-        titleId="admin-reset-title"
+        open={tmdbOpen}
+        onClose={() => setTmdbOpen(false)}
+        title={
+          tmdbStep === "search"
+            ? "Import Movie from TMDB (Step 1: Search)"
+            : "Configure Release & Screenings (Step 2)"
+        }
+        titleId="adm-tmdb-title"
       >
-        <div className="space-y-4 text-sm">
-          <p className="text-[var(--text-muted)]">
-            This clears current bookings, showtimes, movies, and halls, then restores the initial seeded cinema dataset.
-          </p>
-          <div className="flex justify-end gap-3">
-            <button
-              type="button"
-              autoFocus
-              onClick={() => setResetDialogOpen(false)}
-              className="min-h-[44px] rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-4 font-medium"
+        {tmdbStep === "search" ? (
+          <div className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void searchTmdb(tmdbQuery);
+              }}
+              className="flex gap-2"
             >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={resetting}
-              onClick={() => void handleReset()}
-              className="min-h-[44px] rounded-md bg-[var(--danger)] px-4 font-semibold text-[#0D0F12]"
-            >
-              {resetting ? "Resetting..." : "Confirm Reset"}
-            </button>
+              <input
+                type="search"
+                aria-label="Search TMDB movie"
+                value={tmdbQuery}
+                onChange={(e) => setTmdbQuery(e.target.value)}
+                placeholder="Search TMDB (e.g. Brand New Day)..."
+                className="min-h-[44px] flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={tmdbLoading}
+                className="min-h-[44px] rounded-md bg-[var(--primary)] px-4 text-sm font-semibold text-white"
+              >
+                {tmdbLoading ? "..." : "Search"}
+              </button>
+            </form>
+
+            {tmdbConfigured === false && (
+              <p className="rounded border border-[var(--accent)] bg-[var(--accent-tint)] p-3 text-xs">
+                Set <code className="font-mono-code">TMDB_API_KEY</code> or{" "}
+                <code className="font-mono-code">TMDB_ACCESS_TOKEN</code> in{" "}
+                <code className="font-mono-code">.env.local</code> to enable TMDB search.
+              </p>
+            )}
+
+            {tmdbError && (
+              <p role="alert" className="text-xs text-[var(--danger)]">
+                {tmdbError}
+              </p>
+            )}
+
+            <ul className="max-h-[360px] space-y-2 overflow-y-auto">
+              {tmdbResults.map((item) => (
+                <li
+                  key={item.tmdbId}
+                  className="flex items-center justify-between gap-3 rounded border border-[var(--border)] bg-[var(--surface-elevated)] p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold">{item.title}</p>
+                    <p className="font-mono-code text-xs text-[var(--text-muted)]">
+                      {item.releaseDate || "Release TBA"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={fetchingTmdbId === item.tmdbId}
+                    onClick={() => void selectTmdbMovieForConfig(item.tmdbId)}
+                    className="min-h-[44px] shrink-0 rounded bg-[var(--primary)] px-3 text-xs font-semibold text-white"
+                  >
+                    {fetchingTmdbId === item.tmdbId ? "Loading..." : "Configure"}
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
-        </div>
+        ) : (
+          tmdbDraft && (
+            <form onSubmit={submitConfiguredTmdbImport} className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-muted)]">Title</label>
+                  <input
+                    type="text"
+                    required
+                    value={tmdbDraft.title}
+                    onChange={(e) =>
+                      setTmdbDraft({ ...tmdbDraft, title: e.target.value })
+                    }
+                    className="min-h-[40px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                    Release Status
+                  </label>
+                  <select
+                    value={runHallIds.length > 0 ? "now_showing" : tmdbDraft.status}
+                    disabled={runHallIds.length > 0}
+                    onChange={(e) =>
+                      setTmdbDraft({
+                        ...tmdbDraft,
+                        status: e.target.value as TmdbDraftMovie["status"],
+                      })
+                    }
+                    className="min-h-[40px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm disabled:opacity-60"
+                  >
+                    <option value="coming_soon">TBA / Coming Soon</option>
+                    <option value="now_showing">Now Showing</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                    Release Date
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tmdbDraft.releaseDate}
+                    onChange={(e) =>
+                      setTmdbDraft({ ...tmdbDraft, releaseDate: e.target.value })
+                    }
+                    className="min-h-[40px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 font-mono-code text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--text-muted)]">Genre</label>
+                    <input
+                      type="text"
+                      required
+                      value={tmdbDraft.genre}
+                      onChange={(e) =>
+                        setTmdbDraft({ ...tmdbDraft, genre: e.target.value })
+                      }
+                      className="min-h-[40px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[var(--text-muted)]">Rating</label>
+                    <select
+                      value={tmdbDraft.rating}
+                      onChange={(e) =>
+                        setTmdbDraft({
+                          ...tmdbDraft,
+                          rating: e.target.value as TmdbDraftMovie["rating"],
+                        })
+                      }
+                      className="min-h-[40px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-sm"
+                    >
+                      <option value="G">G</option>
+                      <option value="PG">PG</option>
+                      <option value="PG-13">PG-13</option>
+                      <option value="R">R</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Screening Run on Import */}
+              <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+                    Cinemas, Formats &amp; Date Range (Optional)
+                  </p>
+                  <span className="font-mono-code text-[11px] text-[var(--text-muted)]">
+                    {runHallIds.length} hall(s) selected
+                  </span>
+                </div>
+
+                <div className="max-h-36 space-y-2 overflow-y-auto pr-1">
+                  {hallsByCinema.map(([cinemaLabel, cinemaHalls]) => (
+                    <div key={cinemaLabel} className="space-y-1">
+                      <p className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        {cinemaLabel}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {cinemaHalls.map((h) => {
+                          const checked = runHallIds.includes(h.id);
+                          return (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() => toggleRunHall(h.id)}
+                              className={`min-h-[34px] rounded border px-2.5 text-xs font-medium ${
+                                checked
+                                  ? "border-[var(--primary)] bg-[var(--primary)] text-white"
+                                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                              }`}
+                            >
+                              {h.name} ({h.screenType})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      From Date
+                    </label>
+                    <input
+                      type="date"
+                      value={runStartDate}
+                      onChange={(e) => setRunStartDate(e.target.value)}
+                      className="min-h-[38px] w-full rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      To Date
+                    </label>
+                    <input
+                      type="date"
+                      value={runEndDate}
+                      onChange={(e) => setRunEndDate(e.target.value)}
+                      className="min-h-[38px] w-full rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <span className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                    Daily Times
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DEFAULT_TIME_SLOTS.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => toggleRunTime(t)}
+                        className={`font-mono-code min-h-[32px] rounded border px-2 text-xs ${
+                          runTimes.includes(t)
+                            ? "border-[var(--accent)] bg-[var(--accent-tint)] font-semibold text-[var(--text)]"
+                            : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {formatTime12h(t)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      Base Price (PHP)
+                    </label>
+                    <input
+                      type="number"
+                      min="100"
+                      value={runBasePhp}
+                      onChange={(e) => setRunBasePhp(e.target.value)}
+                      className="min-h-[38px] w-full rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      VIP Price (PHP)
+                    </label>
+                    <input
+                      type="number"
+                      min="100"
+                      value={runVipPhp}
+                      onChange={(e) => setRunVipPhp(e.target.value)}
+                      className="min-h-[38px] w-full rounded border border-[var(--border)] bg-[var(--surface)] px-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {tmdbError && (
+                <p role="alert" className="text-xs text-[var(--danger)]">
+                  {tmdbError}
+                </p>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTmdbStep("search")}
+                  className="min-h-[44px] rounded-md border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 text-xs font-semibold"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={tmdbSaving}
+                  className="min-h-[44px] flex-1 rounded-md bg-[var(--primary)] px-4 text-sm font-semibold text-white"
+                >
+                  {tmdbSaving
+                    ? "Importing..."
+                    : runHallIds.length > 0
+                    ? "Import & Schedule Run"
+                    : `Import as ${tmdbDraft.status === "coming_soon" ? "TBA" : "Now Showing"}`}
+                </button>
+              </div>
+            </form>
+          )
+        )}
+      </ModalDialog>
+
+      {/* Bulk Schedule Run Modal (for existing movies) */}
+      <ModalDialog
+        open={runOpen}
+        onClose={() => setRunOpen(false)}
+        title={runMovie ? `Schedule Run: ${runMovie.title}` : "Schedule Run"}
+        titleId="adm-run-title"
+      >
+        <form onSubmit={submitScheduleRun} className="space-y-4">
+          <div className="max-h-44 space-y-2 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] p-3">
+            {hallsByCinema.map(([cinemaLabel, cinemaHalls]) => (
+              <div key={cinemaLabel} className="space-y-1">
+                <p className="text-xs font-semibold text-[var(--text-muted)]">
+                  {cinemaLabel}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {cinemaHalls.map((h) => {
+                    const checked = runHallIds.includes(h.id);
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => toggleRunHall(h.id)}
+                        className={`min-h-[36px] rounded border px-2.5 text-xs font-medium ${
+                          checked
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-white"
+                            : "border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+                        }`}
+                      >
+                        {h.name} ({h.screenType})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                From Date
+              </label>
+              <input
+                type="date"
+                required
+                value={runStartDate}
+                onChange={(e) => setRunStartDate(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                To Date
+              </label>
+              <input
+                type="date"
+                required
+                value={runEndDate}
+                onChange={(e) => setRunEndDate(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1 block text-xs text-[var(--text-muted)]">
+              Daily Showtimes
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {Array.from(new Set([...DEFAULT_TIME_SLOTS, ...runTimes]))
+                .sort()
+                .map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => toggleRunTime(t)}
+                    className={`font-mono-code min-h-[36px] rounded border px-2.5 text-xs ${
+                      runTimes.includes(t)
+                        ? "border-[var(--accent)] bg-[var(--accent-tint)] font-semibold text-[var(--text)]"
+                        : "border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {formatTime12h(t)}
+                  </button>
+                ))}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="time"
+                value={customTimeInput}
+                onChange={(e) => setCustomTimeInput(e.target.value)}
+                className="min-h-[38px] rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-2 text-xs"
+              />
+              <button
+                type="button"
+                onClick={addCustomTime}
+                className="min-h-[38px] rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3 text-xs font-semibold"
+              >
+                + Add Time
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                Base Price (PHP)
+              </label>
+              <input
+                type="number"
+                required
+                min="100"
+                value={runBasePhp}
+                onChange={(e) => setRunBasePhp(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-muted)]">
+                VIP Price (PHP)
+              </label>
+              <input
+                type="number"
+                required
+                min="100"
+                value={runVipPhp}
+                onChange={(e) => setRunVipPhp(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              checked={runMarkNowShowing}
+              onChange={(e) => setRunMarkNowShowing(e.target.checked)}
+            />
+            Automatically set movie status to Now Showing
+          </label>
+
+          {runError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {runError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={runSaving || runHallIds.length === 0 || runTimes.length === 0}
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {runSaving ? "Scheduling..." : "Generate Showtimes"}
+          </button>
+        </form>
+      </ModalDialog>
+
+      {/* Single Showtime Modal */}
+      <ModalDialog
+        open={stOpen}
+        onClose={() => setStOpen(false)}
+        title="Schedule Single Showtime"
+        titleId="adm-st-title"
+      >
+        <form onSubmit={createShowtime} className="space-y-3">
+          <div>
+            <label htmlFor="adm-st-mv" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Movie
+            </label>
+            <select
+              id="adm-st-mv"
+              value={stMovieId}
+              onChange={(e) => setStMovieId(e.target.value)}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              {movies.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="adm-st-hl" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Hall
+            </label>
+            <select
+              id="adm-st-hl"
+              value={stHallId}
+              onChange={(e) => setStHallId(e.target.value)}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              {halls.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.cinemaName} | {h.name} ({h.screenType})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="adm-st-dt" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Date &amp; Time
+            </label>
+            <input
+              id="adm-st-dt"
+              type="datetime-local"
+              required
+              value={stStartsAt}
+              onChange={(e) => setStStartsAt(e.target.value)}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="adm-st-base" className="mb-1 block text-xs text-[var(--text-muted)]">
+                Base Price (PHP)
+              </label>
+              <input
+                id="adm-st-base"
+                type="number"
+                required
+                value={stBasePhp}
+                onChange={(e) => setStBasePhp(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-st-vip" className="mb-1 block text-xs text-[var(--text-muted)]">
+                VIP Price (PHP)
+              </label>
+              <input
+                id="adm-st-vip"
+                type="number"
+                required
+                value={stVipPhp}
+                onChange={(e) => setStVipPhp(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+          </div>
+          {stError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {stError}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
+          >
+            Save Showtime
+          </button>
+        </form>
+      </ModalDialog>
+
+      {/* Add City Modal */}
+      <ModalDialog
+        open={cityOpen}
+        onClose={() => setCityOpen(false)}
+        title="Add City"
+        titleId="adm-city-title"
+      >
+        <form onSubmit={createCity} className="space-y-3">
+          <div>
+            <label htmlFor="adm-city-name" className="mb-1 block text-xs text-[var(--text-muted)]">
+              City Name
+            </label>
+            <input
+              id="adm-city-name"
+              type="text"
+              required
+              value={cityName}
+              onChange={(e) => setCityName(e.target.value)}
+              placeholder="Quezon City"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            />
+          </div>
+          {locError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {locError}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
+          >
+            Save City
+          </button>
+        </form>
+      </ModalDialog>
+
+      {/* Add Cinema Modal */}
+      <ModalDialog
+        open={cinemaOpen}
+        onClose={() => setCinemaOpen(false)}
+        title="Add Cinema Branch"
+        titleId="adm-cinema-title"
+      >
+        <form onSubmit={createCinema} className="space-y-3">
+          <div>
+            <label htmlFor="adm-cinema-city" className="mb-1 block text-xs text-[var(--text-muted)]">
+              City
+            </label>
+            <select
+              id="adm-cinema-city"
+              value={cinemaCityId}
+              onChange={(e) => setCinemaCityId(e.target.value)}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              {cities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="adm-cinema-name" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Cinema Name
+            </label>
+            <input
+              id="adm-cinema-name"
+              type="text"
+              required
+              value={cinemaName}
+              onChange={(e) => setCinemaName(e.target.value)}
+              placeholder="CineView Mall of Asia"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="adm-cinema-addr" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Address
+            </label>
+            <input
+              id="adm-cinema-addr"
+              type="text"
+              required
+              value={cinemaAddress}
+              onChange={(e) => setCinemaAddress(e.target.value)}
+              placeholder="Seaside Blvd, Pasay"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            />
+          </div>
+          {locError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {locError}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
+          >
+            Save Cinema
+          </button>
+        </form>
+      </ModalDialog>
+
+      {/* Add Hall / Screen Format Modal */}
+      <ModalDialog
+        open={hallOpen}
+        onClose={() => setHallOpen(false)}
+        title="Add Auditorium Hall & Format"
+        titleId="adm-hall-title"
+      >
+        <form onSubmit={createHall} className="space-y-3">
+          <div>
+            <label htmlFor="adm-hall-cinema" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Cinema Branch
+            </label>
+            <select
+              id="adm-hall-cinema"
+              value={hallCinemaId}
+              onChange={(e) => setHallCinemaId(e.target.value)}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              {cinemas.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="adm-hall-name" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Hall Name
+            </label>
+            <input
+              id="adm-hall-name"
+              type="text"
+              required
+              value={hallName}
+              onChange={(e) => setHallName(e.target.value)}
+              placeholder="Hall 5: Infinity Vision"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="adm-hall-type" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Screen Format
+            </label>
+            <select
+              id="adm-hall-type"
+              value={hallScreenType}
+              onChange={(e) =>
+                setHallScreenType(e.target.value as (typeof SCREEN_TYPES)[number])
+              }
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              {SCREEN_TYPES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label htmlFor="adm-hall-rows" className="mb-1 block text-xs text-[var(--text-muted)]">
+                Rows
+              </label>
+              <input
+                id="adm-hall-rows"
+                type="number"
+                required
+                min="2"
+                max="14"
+                value={hallRows}
+                onChange={(e) => setHallRows(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-hall-cols" className="mb-1 block text-xs text-[var(--text-muted)]">
+                Cols
+              </label>
+              <input
+                id="adm-hall-cols"
+                type="number"
+                required
+                min="4"
+                max="16"
+                value={hallCols}
+                onChange={(e) => setHallCols(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-hall-vip" className="mb-1 block text-xs text-[var(--text-muted)]">
+                VIP Rows
+              </label>
+              <input
+                id="adm-hall-vip"
+                type="text"
+                value={hallVipRows}
+                onChange={(e) => setHallVipRows(e.target.value)}
+                placeholder="F,G"
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 font-mono-code text-sm uppercase"
+              />
+            </div>
+          </div>
+          {locError && (
+            <p role="alert" className="text-xs text-[var(--danger)]">
+              {locError}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
+          >
+            Save Hall
+          </button>
+        </form>
+      </ModalDialog>
+
+      {/* Coupon Modal */}
+      <ModalDialog
+        open={cpOpen}
+        onClose={() => setCpOpen(false)}
+        title="Create Promo Coupon"
+        titleId="adm-cp-title"
+      >
+        <form onSubmit={createCoupon} className="space-y-3">
+          <div>
+            <label htmlFor="adm-cp-code" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Code
+            </label>
+            <input
+              id="adm-cp-code"
+              type="text"
+              required
+              value={cpCode}
+              onChange={(e) => setCpCode(e.target.value)}
+              placeholder="WEEKEND25"
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 font-mono-code text-sm uppercase"
+            />
+          </div>
+          <div>
+            <label htmlFor="adm-cp-type" className="mb-1 block text-xs text-[var(--text-muted)]">
+              Type
+            </label>
+            <select
+              id="adm-cp-type"
+              value={cpType}
+              onChange={(e) => setCpType(e.target.value as "percent" | "fixed")}
+              className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+            >
+              <option value="percent">Percent Off (%)</option>
+              <option value="fixed">Fixed PHP Off</option>
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="adm-cp-val" className="mb-1 block text-xs text-[var(--text-muted)]">
+                Value
+              </label>
+              <input
+                id="adm-cp-val"
+                type="number"
+                required
+                min="1"
+                value={cpVal}
+                onChange={(e) => setCpVal(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-cp-min" className="mb-1 block text-xs text-[var(--text-muted)]">
+                Min Spend (PHP)
+              </label>
+              <input
+                id="adm-cp-min"
+                type="number"
+                required
+                min="0"
+                value={cpMinPhp}
+                onChange={(e) => setCpMinPhp(e.target.value)}
+                className="min-h-[44px] w-full rounded border border-[var(--border)] bg-[var(--surface-elevated)] px-3 text-sm"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="min-h-[44px] w-full rounded bg-[var(--primary)] text-sm font-semibold text-white"
+          >
+            Create Coupon
+          </button>
+        </form>
       </ModalDialog>
     </div>
   );
